@@ -494,7 +494,7 @@ func (s *Server) handleListConcepts(ctx context.Context, req *sdk.CallToolReques
 	var list []ConceptSummary
 	for _, id := range sortedValidConceptIDs(s.bundle) {
 		c := s.bundle.Concepts[id]
-		if excludeDep && strings.EqualFold(string(c.Frontmatter.Status), string(bundle.ConceptLifecycleDeprecated)) {
+		if excludeDep && c.IsDeprecated() {
 			continue
 		}
 		list = append(list, ConceptSummary{
@@ -543,7 +543,7 @@ func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequ
 
 	for _, id := range sortedValidConceptIDs(s.bundle) {
 		c := s.bundle.Concepts[id]
-		if excludeDep && strings.EqualFold(string(c.Frontmatter.Status), string(bundle.ConceptLifecycleDeprecated)) {
+		if excludeDep && c.IsDeprecated() {
 			continue
 		}
 		if filterType != "" && strings.ToLower(c.Frontmatter.Type) != filterType {
