@@ -247,7 +247,7 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 		modelName = os.Getenv("GEMINI_MODEL")
 	}
 	if modelName == "" {
-		modelName = "gemini-2.5-flash"
+		modelName = "gemini-3.5-flash-lite"
 	}
 
 	// If no API key is provided, return grounded offline assembly result
