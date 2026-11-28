@@ -10,8 +10,8 @@ Package `assembly` (`github.com/abcubed3/okf/pkg/assembly`) constructs an in-mem
 - `[assembler.go:DirectionOutbound]` — Constant (`"outbound"`) following outgoing links from the start concept.
 - `[assembler.go:DirectionInbound]` — Constant (`"inbound"`) following incoming links referencing the start concept.
 - `[assembler.go:DirectionBidirectional]` — Constant (`"bidirectional"`) following both outbound and inbound links.
-- `[assembler.go:AssemblyOptions]` — Configuration struct controlling traversal and serialization (`MaxDepth`, `MaxTokens`, `MaxCharacters`, `Direction`, `Format`).
-- `[assembler.go:DefaultOptions]` — `func DefaultOptions() AssemblyOptions` returning defaults (`MaxDepth: 2`, `MaxTokens: 4000`, `MaxCharacters: 16000`, `Direction: DirectionBidirectional`, `Format: "xml"`).
+- `[assembler.go:AssemblyOptions]` — Configuration struct controlling traversal and serialization (`MaxDepth`, `MaxHops`, `MaxTokens`, `MaxCharacters`, `Direction`, `Format`); `MaxHops` bounds superseded-by chain resolution, while `MaxDepth` bounds general graph traversal.
+- `[assembler.go:DefaultOptions]` — `func DefaultOptions() AssemblyOptions` returning defaults (`MaxDepth: 2`, `MaxHops: 8`, `MaxTokens: 4000`, `MaxCharacters: 16000`, `Direction: DirectionBidirectional`, `Format: "xml"`).
 - `[assembler.go:NodeStat]` — JSON-serializable struct recording `ID`, `Tokens`, and `Characters` for each included concept node.
 - `[assembler.go:AssemblyResult]` — JSON-serializable struct containing `Context`, `TotalTokens`, `TotalCharacters`, and `Nodes` (`[]NodeStat`).
 - `[assembler.go:AssembleContext]` — `func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*AssemblyResult, error)` executing bounded BFS context assembly from `startID`.

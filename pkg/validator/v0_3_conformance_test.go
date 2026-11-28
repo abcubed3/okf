@@ -2,13 +2,58 @@ package validator
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/parser"
 )
+
+func TestSupersededByCycleDetectionBeyondDefaultHopLimit(t *testing.T) {
+	tests := []struct {
+		name      string
+		cycleHops int
+		wantCycle bool
+	}{
+		{name: "cycle closes at eight hops", cycleHops: 8, wantCycle: true},
+		{name: "cycle closes at nine hops", cycleHops: 9, wantCycle: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := bundle.NewBundle(t.TempDir())
+			b.OKFVersion = "0.3"
+			for i := 0; i < tt.cycleHops; i++ {
+				id := fmt.Sprintf("metrics/node-%02d", i)
+				nextID := fmt.Sprintf("metrics/node-%02d", (i+1)%tt.cycleHops)
+				b.Concepts[id] = &bundle.Concept{
+					ID:   id,
+					Path: id + ".md",
+					Frontmatter: bundle.Frontmatter{
+						Type:         "Metric",
+						Status:       bundle.ConceptLifecycleDeprecated,
+						SupersededBy: "/" + nextID + ".md",
+					},
+				}
+			}
+
+			issues := validateTrustSignals(b.Concepts["metrics/node-00"], b)
+			gotCycle := false
+			for _, issue := range issues {
+				if strings.Contains(issue.Message, "'superseded_by' chain forms a cycle") {
+					gotCycle = true
+					break
+				}
+			}
+			if gotCycle != tt.wantCycle {
+				t.Errorf("cycle detected = %v, want %v; issues: %+v", gotCycle, tt.wantCycle, issues)
+			}
+		})
+	}
+}
 
 func TestValidateV03ConformanceRules(t *testing.T) {
 	root := t.TempDir()

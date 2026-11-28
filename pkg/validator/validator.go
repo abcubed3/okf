@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/internal/links"
 	"github.com/yuin/goldmark"
@@ -410,7 +411,7 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 		if !links.IsSchemeURI(supersededBy) {
 			bundleRoot := ""
 			okfVer := ""
-			maxHops := 8
+			maxHops := assembly.DefaultOptions().MaxHops
 			if b != nil {
 				bundleRoot = b.Path
 				okfVer = b.OKFVersion
