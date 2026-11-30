@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/abcubed3/okf/pkg/markdown"
 	"github.com/abcubed3/okf/skills"
-	"gopkg.in/yaml.v3"
 )
 
 // ExportOptions controls how an OKF bundle is compiled into an Agent Skill.
@@ -74,13 +74,12 @@ func ExportBundleToSkill(b *bundle.Bundle, opts ExportOptions) (string, error) {
 		Name:        name,
 		Description: desc,
 	}
-	fmBytes, err := yaml.Marshal(&fm)
+	fmHeader, err := markdown.Render(fm, "")
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal skill frontmatter: %w", err)
 	}
-	sb.WriteString("---\n")
-	sb.Write(fmBytes)
-	sb.WriteString("---\n\n")
+	sb.WriteString(fmHeader)
+	sb.WriteString("\n")
 
 	// 2. Title & Overview
 	sb.WriteString(fmt.Sprintf("# %s — Agent Skill\n\n", titleCaseWords(strings.ReplaceAll(name, "-", " "))))

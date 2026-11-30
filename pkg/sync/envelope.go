@@ -6,7 +6,7 @@ import (
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/parser"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const okfFrontmatterFence = "```yaml okf-frontmatter"

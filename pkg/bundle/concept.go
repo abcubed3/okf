@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/abcubed3/okf/pkg/internal/links"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Trust tier constants as defined in OKF Spec §5.3.
