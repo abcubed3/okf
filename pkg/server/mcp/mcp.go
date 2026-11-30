@@ -21,7 +21,7 @@ import (
 	"github.com/abcubed3/okf/pkg/skill"
 	"github.com/fsnotify/fsnotify"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Server wraps the MCP Server implementation and references the OKF bundle/graph.

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/abcubed3/okf/pkg/markdown"
 	"golang.org/x/sync/errgroup"
-	"gopkg.in/yaml.v3"
 )
 
 // Harvester defines the contract for metadata extraction components.
@@ -61,31 +61,14 @@ func WriteConcepts(concepts []*bundle.Concept, outputDir string) error {
 				c.Frontmatter.Status = bundle.ConceptLifecycleStable
 			}
 
-			// Marshal frontmatter to YAML
-			fmBytes, err := yaml.Marshal(c.Frontmatter)
+			// Format the concept file
+			rendered, err := markdown.Render(c.Frontmatter, c.Body)
 			if err != nil {
 				return fmt.Errorf("failed to marshal frontmatter for concept %q: %w", c.ID, err)
 			}
 
-			// Format the concept file
-			var builder strings.Builder
-			builder.WriteString("---\n")
-			builder.Write(fmBytes)
-			builder.WriteString("---\n")
-			if c.Body != "" {
-				// Ensure there's a blank line between frontmatter and body if body doesn't start with newline
-				if !strings.HasPrefix(c.Body, "\n") {
-					builder.WriteString("\n")
-				}
-				builder.WriteString(c.Body)
-				// Add a trailing newline if it's missing
-				if !strings.HasSuffix(c.Body, "\n") {
-					builder.WriteString("\n")
-				}
-			}
-
 			// Write to disk
-			if err := os.WriteFile(targetPath, []byte(builder.String()), 0644); err != nil {
+			if err := os.WriteFile(targetPath, []byte(rendered), 0644); err != nil {
 				return fmt.Errorf("failed to write concept file %q: %w", targetPath, err)
 			}
 

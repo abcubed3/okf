@@ -8,10 +8,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/abcubed3/okf/pkg/markdown"
 	"github.com/abcubed3/okf/pkg/parser"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -20,7 +20,6 @@ import (
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	gitssh "github.com/go-git/go-git/v5/plumbing/transport/ssh"
 	"golang.org/x/crypto/ssh"
-	"gopkg.in/yaml.v3"
 )
 
 type GitConnector struct {
@@ -153,28 +152,14 @@ func (c *GitConnector) Push(ctx context.Context, concepts []*bundle.Concept) err
 		}
 
 		// Format concept frontmatter and body
-		fmBytes, err := yaml.Marshal(concept.Frontmatter)
+		rendered, err := markdown.Render(concept.Frontmatter, concept.Body)
 		if err != nil {
 			log.Printf("failed to marshal YAML frontmatter for %s: %v", concept.ID, err)
 			continue
 		}
 
-		var builder strings.Builder
-		builder.WriteString("---\n")
-		builder.Write(fmBytes)
-		builder.WriteString("---\n")
-		if concept.Body != "" {
-			if !strings.HasPrefix(concept.Body, "\n") {
-				builder.WriteString("\n")
-			}
-			builder.WriteString(concept.Body)
-			if !strings.HasSuffix(concept.Body, "\n") {
-				builder.WriteString("\n")
-			}
-		}
-
 		// Write file to the cloned git directory
-		if err := os.WriteFile(targetPath, []byte(builder.String()), 0644); err != nil {
+		if err := os.WriteFile(targetPath, []byte(rendered), 0644); err != nil {
 			return fmt.Errorf("failed to write concept file to repository: %w", err)
 		}
 

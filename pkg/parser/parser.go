@@ -3,7 +3,6 @@
 package parser
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -16,10 +15,10 @@ import (
 	"sync"
 
 	"github.com/abcubed3/okf/pkg/bundle"
-	"gopkg.in/yaml.v3"
+	"github.com/abcubed3/okf/pkg/markdown"
 )
 
-const DefaultMaxFileSize = 10 * 1024 * 1024 // 10MB
+const DefaultMaxFileSize = markdown.DefaultMaxFileSize // 10MB
 
 var citationLineRe = regexp.MustCompile(`^\[(\d+)\]\s+(?:\[([^\]]+)\]\(([^)]+)\)|(\S+))`)
 
@@ -116,26 +115,15 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 					ParseError: fmt.Sprintf("file size %d bytes exceeds the limit of %d bytes", info.Size(), opts.MaxFileSize),
 				}
 			} else {
-				f, openErr := os.Open(path)
-				if openErr != nil {
-					reservedDoc = &bundle.Concept{
-						ID:         id,
-						Path:       relPath,
-						ParseError: openErr.Error(),
+				doc, parseErr := markdown.ParseFileWithLimit[bundle.Frontmatter](path, relPath, opts.MaxFileSize)
+				c := conceptFromMarkdownDoc(doc, id)
+				if parseErr != nil {
+					if c == nil {
+						c = &bundle.Concept{ID: id, Path: relPath}
 					}
-				} else {
-					c, parseErr := parseConceptReaderWithLimit(f, relPath, id, opts.MaxFileSize)
-					if closeErr := f.Close(); closeErr != nil && parseErr == nil {
-						parseErr = closeErr
-					}
-					if parseErr != nil {
-						if c == nil {
-							c = &bundle.Concept{ID: id, Path: relPath}
-						}
-						c.ParseError = parseErr.Error()
-					}
-					reservedDoc = c
+					c.ParseError = parseErr.Error()
 				}
+				reservedDoc = c
 			}
 			if reservedDoc != nil {
 				if filename == "index.md" {
@@ -212,14 +200,15 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 							ParseError: parseErr.Error(),
 						}
 					} else {
-						var parseErr error
-						concept, parseErr = parseConceptFileWithLimit(job.path, job.relPath, job.conceptID, opts.MaxFileSize)
+						doc, parseErr := markdown.ParseFileWithLimit[bundle.Frontmatter](job.path, job.relPath, opts.MaxFileSize)
 						if parseErr != nil {
 							concept = &bundle.Concept{
 								ID:         job.conceptID,
 								Path:       job.relPath,
 								ParseError: parseErr.Error(),
 							}
+						} else {
+							concept = conceptFromMarkdownDoc(doc, job.conceptID)
 						}
 					}
 					select {
@@ -269,128 +258,33 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 
 // ParseConceptFile reads a single file from the filesystem and splits it into frontmatter and body.
 func ParseConceptFile(fullPath, relPath, conceptID string) (*bundle.Concept, error) {
-	return parseConceptFileWithLimit(fullPath, relPath, conceptID, DefaultMaxFileSize)
-}
-
-func parseConceptFileWithLimit(fullPath, relPath, conceptID string, maxFileSize int64) (*bundle.Concept, error) {
-	file, err := os.Open(fullPath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = file.Close() }()
-
-	return parseConceptReaderWithLimit(file, relPath, conceptID, maxFileSize)
+	doc, err := markdown.ParseFile[bundle.Frontmatter](fullPath, relPath)
+	return conceptFromMarkdownDoc(doc, conceptID), err
 }
 
 // ParseConceptReader parses from an io.Reader (useful for unit testing).
 // It extracts the YAML frontmatter block enclosed between "---" markers and retrieves the markdown body.
 func ParseConceptReader(r io.Reader, relPath, conceptID string) (*bundle.Concept, error) {
-	return parseConceptReaderWithLimit(r, relPath, conceptID, DefaultMaxFileSize)
+	doc, err := markdown.ParseReader[bundle.Frontmatter](r, relPath)
+	return conceptFromMarkdownDoc(doc, conceptID), err
 }
 
-type countingReader struct {
-	r io.Reader
-	n int64
-}
-
-func (cr *countingReader) Read(p []byte) (int, error) {
-	n, err := cr.r.Read(p)
-	cr.n += int64(n)
-	return n, err
-}
-
-func parseConceptReaderWithLimit(r io.Reader, relPath, conceptID string, maxFileSize int64) (*bundle.Concept, error) {
-	if maxFileSize <= 0 {
-		maxFileSize = DefaultMaxFileSize
+func conceptFromMarkdownDoc(doc *markdown.Document[bundle.Frontmatter], conceptID string) *bundle.Concept {
+	if doc == nil {
+		return nil
 	}
-	cr := &countingReader{r: io.LimitReader(r, maxFileSize+1)}
-	scanner := bufio.NewScanner(cr)
-	maxTokenSize := int(maxFileSize) + 1
-	if maxTokenSize < 64*1024 {
-		maxTokenSize = 64 * 1024
+	var citations []bundle.Citation
+	if doc.Body != "" {
+		citations = ParseCitationsFromMarkdown(doc.Body)
 	}
-	scanner.Buffer(make([]byte, 0, 64*1024), maxTokenSize)
-
-	var frontmatterLines []string
-	var bodyBuilder strings.Builder
-
-	frontmatterChecked := false
-	hasFrontmatter := false
-
-	lineCount := 0
-	for scanner.Scan() {
-		if cr.n > maxFileSize {
-			return nil, fmt.Errorf("file size exceeds the limit of %d bytes", maxFileSize)
-		}
-		line := scanner.Text()
-		lineCount++
-
-		if lineCount == 1 {
-			line = strings.TrimPrefix(line, "\uFEFF")
-			if strings.TrimRight(line, " \t\r") == "---" {
-				hasFrontmatter = true
-				continue
-			}
-			// First line is not "---", so no frontmatter block exists
-			frontmatterChecked = true
-		}
-
-		if hasFrontmatter && !frontmatterChecked {
-			if strings.TrimRight(line, " \t\r") == "---" {
-				frontmatterChecked = true
-				continue
-			}
-			frontmatterLines = append(frontmatterLines, line)
-		} else {
-			if bodyBuilder.Len() > 0 {
-				bodyBuilder.WriteByte('\n')
-			}
-			bodyBuilder.WriteString(line)
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	if cr.n > maxFileSize {
-		return nil, fmt.Errorf("file size exceeds the limit of %d bytes", maxFileSize)
-	}
-
-	if hasFrontmatter && !frontmatterChecked {
-		return &bundle.Concept{
-			ID:             conceptID,
-			Path:           relPath,
-			HasFrontmatter: true,
-		}, fmt.Errorf("unclosed frontmatter '---' fence")
-	}
-
-	body := bodyBuilder.String()
-	citations := ParseCitationsFromMarkdown(body)
-
-	var fm bundle.Frontmatter
-	if hasFrontmatter {
-		fmContent := strings.Join(frontmatterLines, "\n")
-		err := yaml.Unmarshal([]byte(fmContent), &fm)
-		if err != nil {
-			// If YAML parsing fails, return the concept with the error, so validation can catch it
-			return &bundle.Concept{
-				ID:             conceptID,
-				Path:           relPath,
-				HasFrontmatter: true,
-				Body:           body,
-				Citations:      citations,
-			}, fmt.Errorf("failed to parse frontmatter YAML: %w", err)
-		}
-	}
-
 	return &bundle.Concept{
 		ID:             conceptID,
-		Path:           relPath,
-		Frontmatter:    fm,
-		HasFrontmatter: hasFrontmatter,
-		Body:           body,
+		Path:           doc.Path,
+		Frontmatter:    doc.Frontmatter,
+		HasFrontmatter: doc.HasFrontmatter,
+		Body:           doc.Body,
 		Citations:      citations,
-	}, nil
+	}
 }
 
 // ParseCitationsFromMarkdown extracts concept citations from under the '# Citations' section.

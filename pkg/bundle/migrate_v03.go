@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/abcubed3/okf/pkg/internal/links"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // FileMigration describes changes applied (or planned under dryRun) to a single bundle file.

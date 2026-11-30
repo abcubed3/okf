@@ -1,9 +1,11 @@
 # parser
 
 ## Overview
-Package `parser` (`github.com/abcubed3/okf/pkg/parser`) resolves local directory paths or shallow-clones remote Git repository URLs (`github.com/go-git/go-git/v5`) and parses Open Knowledge Format (OKF) Markdown documents—extracting `---`-fenced YAML frontmatter (`gopkg.in/yaml.v3`), Markdown bodies, and `# Citations` sections—into [`../bundle/README.md`](../bundle/README.md) domain models.
+
+Package `parser` (`github.com/abcubed3/okf/pkg/parser`) resolves local directory paths or shallow-clones remote Git repository URLs (`github.com/go-git/go-git/v5`) and parses Open Knowledge Format (OKF) Markdown documents—delegating `---`-fenced YAML frontmatter (`go.yaml.in/yaml/v4`) and Markdown body extraction to [`../markdown/README.md`](../markdown/README.md), plus `# Citations` parsing—into [`../bundle/README.md`](../bundle/README.md) domain models.
 
 ## Interface
+
 - `[parser.go:DefaultMaxFileSize]` — `const DefaultMaxFileSize = 10 * 1024 * 1024`: Default 10 MB per-file size limit in bytes.
 - `[parser.go:ParseOptions]` — `type ParseOptions struct { MaxFileSize int64 }`: Parser configuration options.
 - `[parser.go:DefaultParseOptions]` — `func DefaultParseOptions() ParseOptions`: Returns `ParseOptions` populated with `DefaultMaxFileSize`.
@@ -16,17 +18,20 @@ Package `parser` (`github.com/abcubed3/okf/pkg/parser`) resolves local directory
 - `[git_resolver.go:ResolvePath]` — `func ResolvePath(path string) (string, func(), error)`: Resolves a local path or shallow-clones a remote Git URL to a temporary directory, returning the local directory path and a cleanup closure.
 
 ## Invariants
+
 - `[parser.go:ParseBundleWithOptions]` falls back to `DefaultMaxFileSize` (10 MB) when `opts.MaxFileSize <= 0`, and returns an error if `rootPath` cannot be resolved via `filepath.Abs` or is not an existing directory (`os.Stat` / `IsDir`).
 - `[parser.go:ParseBundleWithOptions]` inspects `.md` files (enforcing `opts.MaxFileSize`), records reserved `index.md` files in `Bundle.IndexFiles` (populating `Bundle.{OKFVersion, Title, Description, License}` from root `index.md`) and `log.md` files in `Bundle.LogFiles` (recording open/parse/size errors on `ParseError`), skips non-reserved `.md` files without frontmatter or without a non-empty `type` into `Bundle.SkippedFiles`, and stores typed concepts or malformed `.md` files (`ParseError != ""`) in `Bundle.Concepts`.
-- `[parser.go:ParseConceptReader]` parses YAML frontmatter via `gopkg.in/yaml.v3` only when column-0 line 1 equals `"---"` up to the next column-0 `"---"` line (returning an `"unclosed frontmatter '---' fence"` error if unclosed), and returns both a partial `*bundle.Concept` (`ID`, `Path`, `HasFrontmatter`, `Body`, `Citations`) and a wrapped error when YAML unmarshaling fails.
+- `[parser.go:ParseConceptReader]` parses YAML frontmatter via `pkg/markdown` (`go.yaml.in/yaml/v4`) only when column-0 line 1 equals `"---"` up to the next column-0 `"---"` line (returning an `"unclosed frontmatter '---' fence"` error if unclosed), and returns both a partial `*bundle.Concept` (`ID`, `Path`, `HasFrontmatter`, `Body`, `Citations`) and a wrapped error when YAML unmarshaling fails.
 - `[parser.go:ParseCitationsFromMarkdown]` extracts citations only under Markdown `#` headings (any level) whose trimmed title case-insensitively equals `"citations"` until the next `#` heading, matching `^\[(\d+)\]\s+(?:\[([^\]]+)\]\(([^)]+)\)|(\S+))` and defaulting `Title` to `URI` for bare URIs.
 - `[git_resolver.go:IsGitURL]` returns `true` iff lowercased `path` starts with `"http://"`, `"https://"`, `"git@"`, `"ssh://"`, or `"git://"`, or ends with `".git"`.
 - `[git_resolver.go:ResolvePath]` verifies non-Git paths via `os.Stat` (returning a no-op cleanup closure) and automatically removes its temporary directory if `git.PlainClone` fails.
 
 ## Side Effects
+
 - `[parser.go:ParseBundleWithOptions]` walks and reads local filesystem directories and `.md` files (`filepath.Abs`, `os.Stat`, `filepath.Walk`, `os.Open`) and spawns up to `runtime.NumCPU()` worker goroutines plus a `sync.WaitGroup` closer goroutine.
 - `[parser.go:ParseConceptFile]` opens and reads `fullPath` from the local filesystem via `os.Open`.
 - `[git_resolver.go:ResolvePath]` stats local paths (`os.Stat`) and, for Git URLs, creates an `okf-git-*` directory in the OS temp directory (`os.MkdirTemp`), performs shallow remote network/Git clone I/O (`git.PlainClone` with `Depth: 1`), and deletes the temp directory via `os.RemoveAll` on clone error or when the caller invokes the returned cleanup function.
 
 ## Verification
+
 - Run: `go test ./...`
