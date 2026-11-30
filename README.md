@@ -263,20 +263,21 @@ jobs:
 
 Run `okf <command> --help` for full flag details.
 
-| Command                                             | Description                                                                     |
-| :-------------------------------------------------- | :------------------------------------------------------------------------------ |
-| `okf lint [path]`                                   | Validate frontmatter, links, and OKF v0.3 rules (`--strict`, `--migrate-v03`)   |
-| `okf harvest <source>`                              | Extract concepts from `db`, `openapi`, `proto`, `git`, or `web` (`--ai-enrich`) |
-| `okf assemble <id>`                                 | Assemble related concepts via BFS within a character budget (`--max-chars`)     |
-| `okf mcp`                                           | Start the Model Context Protocol server over `stdio` or `http`                  |
-| `okf skill <install\|export>`                       | Install the official OKF agent skill or compile a bundle into `SKILL.md`        |
-| `okf ask "<question>"`                              | Answer questions grounded in verified bundle concepts using Gemini              |
-| `okf doc`                                           | Compile a bundle into a searchable static HTML portal with link graphs          |
-| `okf lsp`                                           | Run the Language Server Protocol daemon for real-time IDE diagnostics           |
-| `okf export <jsonld\|skill>`                        | Export a bundle to Schema.org JSON-LD or Agent Skill format                     |
-| `okf diff <a> <b>` / `merge`                        | Compare two bundles for drift or merge them (`union`, `ours`, `theirs`)         |
-| `okf sync`                                          | Sync local bundles with configured remotes (`okf.yaml`)                         |
-| `okf auth` / `publish` / `push` / `pull` / `search` | Authenticate and share bundles with an OKF Hub registry                         |
+| Command                                             | Description                                                                      |
+| :-------------------------------------------------- | :------------------------------------------------------------------------------- |
+| `okf lint [path]`                                   | Validate frontmatter, links, and OKF v0.3 rules (`--strict`, `--migrate-v03`)    |
+| `okf inspect [flags] [path]`                        | Output JSON bundle summary metrics or filter concepts (`--filter`, Intersection) |
+| `okf harvest <source>`                              | Extract concepts from `db`, `openapi`, `proto`, `git`, or `web` (`--ai-enrich`)  |
+| `okf assemble <id>`                                 | Assemble related concepts via BFS within a character budget (`--max-chars`)      |
+| `okf mcp`                                           | Start the Model Context Protocol server over `stdio` or `http`                   |
+| `okf skill <install\|export>`                       | Install the official OKF agent skill or compile a bundle into `SKILL.md`         |
+| `okf ask "<question>"`                              | Answer questions grounded in verified bundle concepts using Gemini               |
+| `okf doc`                                           | Compile a bundle into a searchable static HTML portal with link graphs           |
+| `okf lsp`                                           | Run the Language Server Protocol daemon for real-time IDE diagnostics            |
+| `okf export <jsonld\|skill>`                        | Export a bundle to Schema.org JSON-LD or Agent Skill format                      |
+| `okf diff <a> <b>` / `merge`                        | Compare two bundles for drift or merge them (`union`, `ours`, `theirs`)          |
+| `okf sync`                                          | Sync local bundles with configured remotes (`okf.yaml`)                          |
+| `okf auth` / `publish` / `push` / `pull` / `search` | Authenticate and share bundles with an OKF Hub registry                          |
 
 ---
 
