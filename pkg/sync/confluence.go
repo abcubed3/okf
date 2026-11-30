@@ -12,7 +12,7 @@ import (
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/ctreminiom/go-atlassian/v2/confluence"
 	"github.com/ctreminiom/go-atlassian/v2/pkg/infra/models"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 type ConfluenceConnector struct {

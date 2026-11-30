@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/abcubed3/okf/pkg/bundle"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 type Config struct {

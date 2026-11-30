@@ -26,6 +26,8 @@ func Execute(args []string, version, commit, date string) error {
 	switch subcommand {
 	case "lint":
 		return RunLint(cmdArgs)
+	case "inspect":
+		return RunInspect(cmdArgs)
 	case "harvest":
 		return RunHarvest(cmdArgs)
 	case "assemble":
@@ -81,6 +83,7 @@ func printUsage() {
 	fmt.Println("  okf <command> [arguments]")
 	fmt.Println("\nAvailable Commands:")
 	fmt.Println("  lint [path]              Validate an OKF knowledge bundle directory (defaults to '.')")
+	fmt.Println("  inspect [flags] [path]   Inspect bundle summary metrics or filter concepts as JSON")
 	fmt.Println("  harvest <type> [flags]   Harvest metadata and generate OKF concepts")
 	fmt.Println("  assemble <id> [flags]    Assemble dynamic context from a concept ID")
 	fmt.Println("  lsp                      Start the OKF Language Server Protocol implementation")

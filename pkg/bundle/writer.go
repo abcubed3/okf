@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/abcubed3/okf/pkg/markdown"
 	"golang.org/x/sync/errgroup"
-	"gopkg.in/yaml.v3"
 )
 
 // WriteBundle writes all concepts and index files in b to outputDir without mutating
@@ -169,48 +169,12 @@ func FormatConceptMarkdown(c *Concept) (string, error) {
 	baseName := filepath.Base(c.Path)
 	isReserved := baseName == "index.md" || baseName == "log.md" || c.ID == "index" || strings.HasSuffix(c.ID, "/index") || c.ID == "log" || strings.HasSuffix(c.ID, "/log")
 	if c.Frontmatter.IsZero() && (isReserved || !c.HasFrontmatter) {
-		if c.Body == "" {
-			return "", nil
-		}
-		body := strings.TrimPrefix(c.Body, "\n")
-		if !strings.HasSuffix(body, "\n") {
-			body += "\n"
-		}
-		return body, nil
+		return markdown.RenderBodyOnly(c.Body), nil
 	}
 
 	if c.Frontmatter.IsZero() {
-		var builder strings.Builder
-		builder.WriteString("---\n---\n")
-		if c.Body != "" {
-			if !strings.HasPrefix(c.Body, "\n") {
-				builder.WriteString("\n")
-			}
-			builder.WriteString(c.Body)
-			if !strings.HasSuffix(c.Body, "\n") {
-				builder.WriteString("\n")
-			}
-		}
-		return builder.String(), nil
+		return markdown.RenderEmptyFrontmatter(c.Body), nil
 	}
 
-	fmBytes, err := yaml.Marshal(c.Frontmatter)
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal frontmatter: %w", err)
-	}
-
-	var builder strings.Builder
-	builder.WriteString("---\n")
-	builder.Write(fmBytes)
-	builder.WriteString("---\n")
-	if c.Body != "" {
-		if !strings.HasPrefix(c.Body, "\n") {
-			builder.WriteString("\n")
-		}
-		builder.WriteString(c.Body)
-		if !strings.HasSuffix(c.Body, "\n") {
-			builder.WriteString("\n")
-		}
-	}
-	return builder.String(), nil
+	return markdown.Render(c.Frontmatter, c.Body)
 }
