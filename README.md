@@ -283,7 +283,7 @@ Run `okf <command> --help` for full flag details.
 ## Documentation & Architecture
 
 - **[User Guides](./docs/README.md):** Cloud authentication, database/API harvesting, MCP & context assembly, and CI marketplace publishing.
-- **[Specification)](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md):** Full OKF v0.3 format specification, trust layer, and `Attested Computation` schemas.
+- **[Specification](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md):** Full OKF v0.3 format specification, trust layer, and `Attested Computation` schemas.
 - **[Go Packages](./pkg/README.md):** Public Go APIs (`parser`, `validator`, `harvester`, `assembly`, `server`, `skill`, `export`) and [CLI internals](./cmd/README.md).
 - **[Performance](./PERFORMANCE.md) & [Contributing](./CONTRIBUTING.md):** Benchmarks, local development (`task build`, `go test ./...`), and release workflows.
 

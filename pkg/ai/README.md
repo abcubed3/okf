@@ -22,7 +22,7 @@ Package `ai` (`github.com/abcubed3/okf/pkg/ai`) provides the generative AI integ
 - `[ask.go:FindSeedConcepts]` — Returns `nil` if `b == nil`, `b.Concepts` is empty, or `query` contains no whitespace tokens; ignores query tokens shorter than 2 bytes (`len(term) < 2`) and excludes concepts with score `<= 0`.
 - `[ask.go:AskBundle]` — Rejects `b == nil`, empty/whitespace-only `query`, or bundles where no seed concept ID can be resolved from `opts.SeedConcept`, `FindSeedConcepts`, or fallback iteration over `b.Concepts`.
 - `[ask.go:AskBundle]` — Normalizes `Depth <= 0` to `2` and `MaxChars <= 0` to `16000`; superseded-by seed resolution independently uses the default eight-hop cap from `assembly.DefaultOptions()` (`MaxTokens = maxChars / 4`, `Direction = assembly.DirectionBidirectional`, `Format = "xml"`).
-- `[ask.go:AskBundle]` — Resolves model selection in precedence order `opts.Model` -> `GEMINI_MODEL` environment variable -> `"gemini-3.8-flash"`.
+- `[ask.go:AskBundle]` — Resolves model selection in precedence order `opts.Model` -> `GEMINI_MODEL` environment variable -> `"gemini-3.5-flash-lite"`.
 - `[ask.go:AskBundle]` — When both `opts.APIKey` and `GEMINI_API_KEY` are empty, skips network client creation and returns a non-error offline `AskResult` (including the first matched attestation query if present); when calling Gemini, returns an error if `Candidates` or `Parts` are empty.
 - `[curator.go:CurateConcepts]` — Requires a non-empty API key via `opts.APIKey` or `GEMINI_API_KEY` (no offline fallback), defaults empty `opts.Model` to `"gemini-2.5-flash"`, bounds concurrency with `errgroup.SetLimit(5)`, and enforces `application/json` schema output requiring `"description"` and `"body"` string properties.
 

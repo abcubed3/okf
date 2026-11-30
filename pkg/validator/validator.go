@@ -400,7 +400,7 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 		}
 	}
 	if supersededBy != "" {
-		if st != bundle.ConceptLifecycleDeprecated {
+		if !c.IsDeprecated() {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,

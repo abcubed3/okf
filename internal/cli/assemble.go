@@ -15,12 +15,13 @@ import (
 
 // RunAssemble processes a concept ID and assembles its surrounding context based on a bundle graph.
 func RunAssemble(args []string) error {
+	defaults := assembly.DefaultOptions()
 	fs := flag.NewFlagSet("assemble", flag.ContinueOnError)
 	bundlePath := fs.String("bundle", ".", "Path to the OKF knowledge bundle directory")
-	depth := fs.Int("depth", 2, "Maximum depth of link traversal")
-	maxChars := fs.Int("max-chars", 16000, "Maximum character budget for assembled context (0 for unlimited)")
-	direction := fs.String("direction", "bidirectional", "Link traversal direction: 'outbound', 'inbound', or 'bidirectional'")
-	format := fs.String("format", "xml", "Output format: 'xml' or 'markdown'")
+	depth := fs.Int("depth", defaults.MaxDepth, "Maximum depth of link traversal")
+	maxChars := fs.Int("max-chars", defaults.MaxCharacters, "Maximum character budget for assembled context (0 for unlimited)")
+	direction := fs.String("direction", string(defaults.Direction), "Link traversal direction: 'outbound', 'inbound', or 'bidirectional'")
+	format := fs.String("format", defaults.Format, "Output format: 'xml' or 'markdown'")
 	monitor := fs.Bool("monitor", false, "Display visual feedback showing context window consumption")
 	remote := fs.Bool("remote", false, "Run assemble in remote tracking mode")
 	if err := fs.Parse(args); err != nil {
@@ -62,13 +63,12 @@ func RunAssemble(args []string) error {
 		return fmt.Errorf("invalid direction %q. Must be 'outbound', 'inbound', or 'bidirectional'", *direction)
 	}
 
-	opts := assembly.AssemblyOptions{
-		MaxDepth:      *depth,
-		MaxCharacters: *maxChars,
-		MaxTokens:     *maxChars / 4,
-		Direction:     dir,
-		Format:        *format,
-	}
+	opts := defaults
+	opts.MaxDepth = *depth
+	opts.MaxCharacters = *maxChars
+	opts.MaxTokens = *maxChars / 4
+	opts.Direction = dir
+	opts.Format = *format
 
 	res, err := assembly.AssembleContext(g, startID, opts)
 	if err != nil {

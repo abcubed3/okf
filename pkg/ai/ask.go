@@ -17,7 +17,7 @@ import (
 
 // AskOptions defines settings for answering questions over an OKF bundle.
 type AskOptions struct {
-	// Model specifies the Gemini model (defaults to GEMINI_MODEL or "gemini-2.5-flash").
+	// Model specifies the Gemini model (defaults to GEMINI_MODEL or "gemini-3.5-flash-lite").
 	Model string
 	// APIKey is the Google Gemini API Key (defaults to GEMINI_API_KEY environment variable).
 	APIKey string

@@ -1,6 +1,6 @@
 # Context Assembly
 
-After harvesting metadata into an OKF bundle, you can assemble related concepts into context for large language models (LLMs) and AI agents. The OKF-go builds a graph from the bundle, then during ask or assemble, that graph picks a starting point and finds related concepts and returns them in a deterministic way.
+After harvesting metadata into an OKF bundle, you can assemble related concepts into context for large language models (LLMs) and AI agents. `okf` builds a graph from the bundle; during `okf ask` or `okf assemble`, it selects a starting concept and traverses related concepts deterministically.
 
 ## How the Graph Is Built
 

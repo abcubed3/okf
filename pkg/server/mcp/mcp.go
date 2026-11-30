@@ -179,16 +179,13 @@ func (s *Server) registerCapabilities() {
 			return nil, fmt.Errorf("argument 'id' is required")
 		}
 
-		depthVal := 2
+		opts := assembly.DefaultOptions()
 		if depthStr, ok := req.Params.Arguments["depth"]; ok && depthStr != "" {
 			var d int
 			if _, err := fmt.Sscanf(depthStr, "%d", &d); err == nil {
-				depthVal = d
+				opts.MaxDepth = d
 			}
 		}
-
-		opts := assembly.DefaultOptions()
-		opts.MaxDepth = depthVal
 
 		res, err := assembly.AssembleContext(s.graph, id, opts)
 		if err != nil {
@@ -805,7 +802,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		seed = *args.SeedConcept
 	}
 
-	depth := 2
+	depth := assembly.DefaultOptions().MaxDepth
 	if args.Depth != nil {
 		depth = *args.Depth
 		if depth < 0 {
