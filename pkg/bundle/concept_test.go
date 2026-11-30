@@ -300,6 +300,33 @@ func TestConceptIsStale(t *testing.T) {
 	}
 }
 
+func TestConceptIsDeprecated(t *testing.T) {
+	tests := []struct {
+		name   string
+		status bundle.ConceptLifecycleStatus
+		want   bool
+	}{
+		{name: "deprecated", status: bundle.ConceptLifecycleDeprecated, want: true},
+		{name: "case and whitespace insensitive", status: "  DEPRECATED  ", want: true},
+		{name: "stable", status: bundle.ConceptLifecycleStable, want: false},
+		{name: "empty", status: "", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &bundle.Concept{Frontmatter: bundle.Frontmatter{Status: tt.status}}
+			if got := c.IsDeprecated(); got != tt.want {
+				t.Errorf("IsDeprecated() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	var nilConcept *bundle.Concept
+	if nilConcept.IsDeprecated() {
+		t.Error("IsDeprecated() on a nil concept should be false")
+	}
+}
+
 func TestSourceBackwardCompatibility(t *testing.T) {
 	t.Run("YAML with legacy uri field", func(t *testing.T) {
 		input := `

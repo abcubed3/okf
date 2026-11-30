@@ -8,28 +8,31 @@ import (
 	"strings"
 
 	"github.com/abcubed3/okf/pkg/ai"
+	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/parser"
 )
 
 func printAskUsage() {
+	defaults := assembly.DefaultOptions()
 	fmt.Println("Usage: okf ask \"<question>\" [flags]")
 	fmt.Println("\nFlags:")
 	fmt.Println("  --bundle <path>      Path to the OKF knowledge bundle directory (default '.')")
 	fmt.Println("  --seed <concept-id>  Explicit entry concept ID for graph traversal (optional)")
-	fmt.Println("  --depth <n>          Graph BFS traversal depth (default 2)")
-	fmt.Println("  --max-chars <n>      Character budget for context assembly (default 16000)")
-	fmt.Println("  --model <model>      Gemini model name (default $GEMINI_MODEL or 'gemini-2.5-flash')")
+	fmt.Printf("  --depth <n>          Graph BFS traversal depth (default %d)\n", defaults.MaxDepth)
+	fmt.Printf("  --max-chars <n>      Character budget for context assembly (default %d)\n", defaults.MaxCharacters)
+	fmt.Println("  --model <model>      Gemini model name (default $GEMINI_MODEL or 'gemini-3.5-flash-lite')")
 	fmt.Println("  --api-key <key>      Gemini API key (default $GEMINI_API_KEY)")
 	fmt.Println("  --raw                Output raw answer text without metadata header")
 }
 
 // RunAsk processes a natural language question against the OKF bundle using graph BFS assembly + Gemini.
 func RunAsk(args []string) error {
+	defaults := assembly.DefaultOptions()
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	bundlePath := fs.String("bundle", ".", "Path to the OKF knowledge bundle directory")
 	seed := fs.String("seed", "", "Explicit seed concept ID")
-	depth := fs.Int("depth", 2, "Graph traversal depth")
-	maxChars := fs.Int("max-chars", 16000, "Maximum character budget")
+	depth := fs.Int("depth", defaults.MaxDepth, "Graph traversal depth")
+	maxChars := fs.Int("max-chars", defaults.MaxCharacters, "Maximum character budget")
 	model := fs.String("model", "", "Gemini model name")
 	apiKey := fs.String("api-key", "", "Gemini API key")
 	raw := fs.Bool("raw", false, "Output only raw answer without metadata headers")

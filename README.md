@@ -203,19 +203,19 @@ func main() {
 
 ### Core SDK Packages
 
-| Package | Description |
-| :--- | :--- |
-| [`pkg/bundle`](./pkg/bundle/README.md) | Core `Bundle` and `Concept` domain models, OKF v0.3 trust tiers, v0.3 migration, diffing, and merging |
-| [`pkg/parser`](./pkg/parser/README.md) | Concurrent Markdown + YAML frontmatter bundle parser and shallow Git URL resolver |
-| [`pkg/validator`](./pkg/validator/README.md) | OKF v0.1–v0.3 conformance, link integrity, footnote provenance, and trust-signal validator |
-| [`pkg/assembly`](./pkg/assembly/README.md) | Bidirectional concept link graph (`BuildGraph`) and token/character-bounded BFS context assembler |
-| [`pkg/harvester`](./pkg/harvester/README.md) | Schema & metadata harvesters for Postgres, MySQL, BigQuery, Spanner, OpenAPI, Protobuf, Git, and Web |
-| [`pkg/server/mcp`](./pkg/server/mcp/README.md) | Embeddable Model Context Protocol (MCP) server over stdio and HTTP with live `fsnotify` reload |
-| [`pkg/server/lsp`](./pkg/server/lsp/README.md) | Embeddable Language Server Protocol (LSP 3.16) diagnostics server |
-| [`pkg/skill`](./pkg/skill/README.md) | Agent Skill (`SKILL.md`) compiler and embedded official OKF skill installer |
-| [`pkg/export`](./pkg/export/README.md) | Schema.org JSON-LD graph exporter (`Dataset`, `WebAPI`, `TechArticle`) |
-| [`pkg/generator`](./pkg/generator/README.md) | Interactive static HTML documentation and graph portal compiler |
-| [`pkg/ai`](./pkg/ai/README.md) | Gemini-backed schema curation and graph-grounded bundle Q&A (`AskBundle`) |
+| Package                                        | Description                                                                                           |
+| :--------------------------------------------- | :---------------------------------------------------------------------------------------------------- |
+| [`pkg/bundle`](./pkg/bundle/README.md)         | Core `Bundle` and `Concept` domain models, OKF v0.3 trust tiers, v0.3 migration, diffing, and merging |
+| [`pkg/parser`](./pkg/parser/README.md)         | Concurrent Markdown + YAML frontmatter bundle parser and shallow Git URL resolver                     |
+| [`pkg/validator`](./pkg/validator/README.md)   | OKF v0.1–v0.3 conformance, link integrity, footnote provenance, and trust-signal validator            |
+| [`pkg/assembly`](./pkg/assembly/README.md)     | Bidirectional concept link graph (`BuildGraph`) and token/character-bounded BFS context assembler     |
+| [`pkg/harvester`](./pkg/harvester/README.md)   | Schema & metadata harvesters for Postgres, MySQL, BigQuery, Spanner, OpenAPI, Protobuf, Git, and Web  |
+| [`pkg/server/mcp`](./pkg/server/mcp/README.md) | Embeddable Model Context Protocol (MCP) server over stdio and HTTP with live `fsnotify` reload        |
+| [`pkg/server/lsp`](./pkg/server/lsp/README.md) | Embeddable Language Server Protocol (LSP 3.16) diagnostics server                                     |
+| [`pkg/skill`](./pkg/skill/README.md)           | Agent Skill (`SKILL.md`) compiler and embedded official OKF skill installer                           |
+| [`pkg/export`](./pkg/export/README.md)         | Schema.org JSON-LD graph exporter (`Dataset`, `WebAPI`, `TechArticle`)                                |
+| [`pkg/generator`](./pkg/generator/README.md)   | Interactive static HTML documentation and graph portal compiler                                       |
+| [`pkg/ai`](./pkg/ai/README.md)                 | Gemini-backed schema curation and graph-grounded bundle Q&A (`AskBundle`)                             |
 
 See [`./pkg/README.md`](./pkg/README.md) for the complete SDK guide (including `sync`, `publish`, `pull`, `search`, and `config`).
 
@@ -263,29 +263,29 @@ jobs:
 
 Run `okf <command> --help` for full flag details.
 
-| Command | Description |
-| :--- | :--- |
-| `okf lint [path]` | Validate frontmatter, links, and OKF v0.3 rules (`--strict`, `--migrate-v03`) |
-| `okf harvest <source>` | Extract concepts from `db`, `openapi`, `proto`, `git`, or `web` (`--ai-enrich`) |
-| `okf assemble <id>` | Assemble related concepts via BFS within a character budget (`--max-chars`) |
-| `okf mcp` | Start the Model Context Protocol server over `stdio` or `http` |
-| `okf skill <install\|export>` | Install the official OKF agent skill or compile a bundle into `SKILL.md` |
-| `okf ask "<question>"` | Answer questions grounded in verified bundle concepts using Gemini |
-| `okf doc` | Compile a bundle into a searchable static HTML portal with link graphs |
-| `okf lsp` | Run the Language Server Protocol daemon for real-time IDE diagnostics |
-| `okf export <jsonld\|skill>` | Export a bundle to Schema.org JSON-LD or Agent Skill format |
-| `okf diff <a> <b>` / `merge` | Compare two bundles for drift or merge them (`union`, `ours`, `theirs`) |
-| `okf sync` | Sync local bundles with configured remotes (`okf.yaml`) |
-| `okf auth` / `publish` / `push` / `pull` / `search` | Authenticate and share bundles with an OKF Hub registry |
+| Command                                             | Description                                                                     |
+| :-------------------------------------------------- | :------------------------------------------------------------------------------ |
+| `okf lint [path]`                                   | Validate frontmatter, links, and OKF v0.3 rules (`--strict`, `--migrate-v03`)   |
+| `okf harvest <source>`                              | Extract concepts from `db`, `openapi`, `proto`, `git`, or `web` (`--ai-enrich`) |
+| `okf assemble <id>`                                 | Assemble related concepts via BFS within a character budget (`--max-chars`)     |
+| `okf mcp`                                           | Start the Model Context Protocol server over `stdio` or `http`                  |
+| `okf skill <install\|export>`                       | Install the official OKF agent skill or compile a bundle into `SKILL.md`        |
+| `okf ask "<question>"`                              | Answer questions grounded in verified bundle concepts using Gemini              |
+| `okf doc`                                           | Compile a bundle into a searchable static HTML portal with link graphs          |
+| `okf lsp`                                           | Run the Language Server Protocol daemon for real-time IDE diagnostics           |
+| `okf export <jsonld\|skill>`                        | Export a bundle to Schema.org JSON-LD or Agent Skill format                     |
+| `okf diff <a> <b>` / `merge`                        | Compare two bundles for drift or merge them (`union`, `ours`, `theirs`)         |
+| `okf sync`                                          | Sync local bundles with configured remotes (`okf.yaml`)                         |
+| `okf auth` / `publish` / `push` / `pull` / `search` | Authenticate and share bundles with an OKF Hub registry                         |
 
 ---
 
 ## Documentation & Architecture
 
-- **[User Guides (`./docs`)](./docs/README.md):** Cloud authentication, database/API harvesting, MCP & context assembly, and CI marketplace publishing.
-- **[Specification (okf.md)](https://okf.md):** Full OKF v0.3 format specification, trust layer, and `Attested Computation` schemas.
-- **[Go Packages (`./pkg`)](./pkg/README.md):** Public Go APIs (`parser`, `validator`, `harvester`, `assembly`, `server`, `skill`, `export`) and [CLI internals (`./cmd`)](./cmd/README.md).
-- **[Performance (`./PERFORMANCE.md`)](./PERFORMANCE.md) & [Contributing (`./CONTRIBUTING.md`)](./CONTRIBUTING.md):** Benchmarks, local development (`task build`, `go test ./...`), and release workflows.
+- **[User Guides](./docs/README.md):** Cloud authentication, database/API harvesting, MCP & context assembly, and CI marketplace publishing.
+- **[Specification](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md):** Full OKF v0.3 format specification, trust layer, and `Attested Computation` schemas.
+- **[Go Packages](./pkg/README.md):** Public Go APIs (`parser`, `validator`, `harvester`, `assembly`, `server`, `skill`, `export`) and [CLI internals](./cmd/README.md).
+- **[Performance](./PERFORMANCE.md) & [Contributing](./CONTRIBUTING.md):** Benchmarks, local development (`task build`, `go test ./...`), and release workflows.
 
 ## Telemetry & License
 

@@ -12,7 +12,7 @@ import (
 // IsExternal checks if a URL is an external link (http://, https://, //, mailto:, ftp://, or file://).
 func IsExternal(rawURL string) bool {
 	trimmed := strings.TrimSpace(rawURL)
-	if strings.HasPrefix(trimmed, "//") {
+	if strings.HasPrefix(trimmed, "//") && !strings.HasPrefix(trimmed, "///") {
 		return true
 	}
 	lower := strings.ToLower(trimmed)
@@ -30,11 +30,11 @@ func IsSchemeURI(value string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if filepath.VolumeName(filepath.FromSlash(strings.ReplaceAll(trimmed, "\\", "/"))) != "" {
-		return false
-	}
 	if IsExternal(trimmed) || strings.HasPrefix(strings.ToLower(trimmed), "hub://") {
 		return true
+	}
+	if filepath.VolumeName(filepath.FromSlash(strings.ReplaceAll(trimmed, "\\", "/"))) != "" {
+		return false
 	}
 	parsed, err := url.Parse(trimmed)
 	return err == nil && parsed.Scheme != ""
@@ -60,7 +60,7 @@ func ResolveBundlePath(bundleRoot, containingRelPath, rawTarget, okfVersion stri
 	if clean == "" {
 		return "", false
 	}
-	if filepath.VolumeName(filepath.FromSlash(clean)) != "" {
+	if IsExternal(clean) {
 		return clean, true
 	}
 
@@ -74,6 +74,10 @@ func ResolveBundlePath(bundleRoot, containingRelPath, rawTarget, okfVersion stri
 			return resolved, true
 		}
 		return resolved, false
+	}
+
+	if filepath.VolumeName(filepath.FromSlash(clean)) != "" {
+		return clean, true
 	}
 
 	currentDir := path.Dir(strings.ReplaceAll(containingRelPath, "\\", "/"))

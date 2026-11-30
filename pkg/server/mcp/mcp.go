@@ -179,16 +179,13 @@ func (s *Server) registerCapabilities() {
 			return nil, fmt.Errorf("argument 'id' is required")
 		}
 
-		depthVal := 2
+		opts := assembly.DefaultOptions()
 		if depthStr, ok := req.Params.Arguments["depth"]; ok && depthStr != "" {
 			var d int
 			if _, err := fmt.Sscanf(depthStr, "%d", &d); err == nil {
-				depthVal = d
+				opts.MaxDepth = d
 			}
 		}
-
-		opts := assembly.DefaultOptions()
-		opts.MaxDepth = depthVal
 
 		res, err := assembly.AssembleContext(s.graph, id, opts)
 		if err != nil {
@@ -494,7 +491,7 @@ func (s *Server) handleListConcepts(ctx context.Context, req *sdk.CallToolReques
 	var list []ConceptSummary
 	for _, id := range sortedValidConceptIDs(s.bundle) {
 		c := s.bundle.Concepts[id]
-		if excludeDep && strings.EqualFold(string(c.Frontmatter.Status), string(bundle.ConceptLifecycleDeprecated)) {
+		if excludeDep && c.IsDeprecated() {
 			continue
 		}
 		list = append(list, ConceptSummary{
@@ -543,7 +540,7 @@ func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequ
 
 	for _, id := range sortedValidConceptIDs(s.bundle) {
 		c := s.bundle.Concepts[id]
-		if excludeDep && strings.EqualFold(string(c.Frontmatter.Status), string(bundle.ConceptLifecycleDeprecated)) {
+		if excludeDep && c.IsDeprecated() {
 			continue
 		}
 		if filterType != "" && strings.ToLower(c.Frontmatter.Type) != filterType {
@@ -805,7 +802,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		seed = *args.SeedConcept
 	}
 
-	depth := 2
+	depth := assembly.DefaultOptions().MaxDepth
 	if args.Depth != nil {
 		depth = *args.Depth
 		if depth < 0 {

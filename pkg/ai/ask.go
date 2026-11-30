@@ -17,7 +17,7 @@ import (
 
 // AskOptions defines settings for answering questions over an OKF bundle.
 type AskOptions struct {
-	// Model specifies the Gemini model (defaults to GEMINI_MODEL or "gemini-2.5-flash").
+	// Model specifies the Gemini model (defaults to GEMINI_MODEL or "gemini-3.5-flash-lite").
 	Model string
 	// APIKey is the Google Gemini API Key (defaults to GEMINI_API_KEY environment variable).
 	APIKey string
@@ -51,8 +51,12 @@ type ConceptMatch struct {
 	Score   int
 }
 
-// FindSeedConcepts scores concepts against the search query to find the best entry point for BFS graph traversal.
+// FindSeedConcepts scores concepts against the search query and follows up to the default superseded_by hop count.
 func FindSeedConcepts(b *bundle.Bundle, query string) []*bundle.Concept {
+	return findSeedConcepts(b, query, assembly.DefaultOptions().MaxHops)
+}
+
+func findSeedConcepts(b *bundle.Bundle, query string, maxHops int) []*bundle.Concept {
 	if b == nil || len(b.Concepts) == 0 {
 		return nil
 	}
@@ -105,7 +109,7 @@ func FindSeedConcepts(b *bundle.Bundle, query string) []*bundle.Concept {
 
 		if score > 0 {
 			// Deprioritize deprecated concepts in favor of current knowledge (OKF v0.3 §5.4)
-			if strings.EqualFold(string(c.Frontmatter.Status), string(bundle.ConceptLifecycleDeprecated)) {
+			if c.IsDeprecated() {
 				score = max(score/4, 1)
 			}
 			matches = append(matches, ConceptMatch{Concept: c, Score: score})
@@ -122,7 +126,7 @@ func FindSeedConcepts(b *bundle.Bundle, query string) []*bundle.Concept {
 	seen := make(map[string]bool)
 	results := make([]*bundle.Concept, 0, len(matches))
 	for _, m := range matches {
-		resolved := followSupersededBy(b, m.Concept)
+		resolved := followSupersededBy(b, m.Concept, maxHops)
 		if !seen[resolved.ID] {
 			seen[resolved.ID] = true
 			results = append(results, resolved)
@@ -131,14 +135,14 @@ func FindSeedConcepts(b *bundle.Bundle, query string) []*bundle.Concept {
 	return results
 }
 
-func followSupersededBy(b *bundle.Bundle, c *bundle.Concept) *bundle.Concept {
+func followSupersededBy(b *bundle.Bundle, c *bundle.Concept, maxHops int) *bundle.Concept {
 	if b == nil || c == nil {
 		return c
 	}
 	visited := map[string]bool{c.ID: true}
 	curr := c
-	for range 8 {
-		if !strings.EqualFold(string(curr.Frontmatter.Status), string(bundle.ConceptLifecycleDeprecated)) {
+	for range maxHops {
+		if !curr.IsDeprecated() {
 			break
 		}
 		sup := strings.TrimSpace(curr.Frontmatter.SupersededBy)
@@ -172,14 +176,20 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 	if query == "" {
 		return nil, fmt.Errorf("query cannot be empty")
 	}
+	assemblyOpts := assembly.DefaultOptions()
+	maxHops := assemblyOpts.MaxHops
+	depth := opts.Depth
+	if depth <= 0 {
+		depth = assemblyOpts.MaxDepth
+	}
 
 	seedID := strings.TrimSpace(opts.SeedConcept)
 	if seedID != "" {
 		if explicitC, exists := b.GetConcept(seedID); exists && explicitC != nil {
-			seedID = followSupersededBy(b, explicitC).ID
+			seedID = followSupersededBy(b, explicitC, maxHops).ID
 		}
 	} else {
-		candidates := FindSeedConcepts(b, query)
+		candidates := findSeedConcepts(b, query, maxHops)
 		if len(candidates) == 0 {
 			// Deterministic fallback: sort valid concept IDs and follow superseded_by
 			var validIDs []string
@@ -190,7 +200,7 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 			}
 			sort.Strings(validIDs)
 			if len(validIDs) > 0 {
-				seedID = followSupersededBy(b, b.Concepts[validIDs[0]]).ID
+				seedID = followSupersededBy(b, b.Concepts[validIDs[0]], maxHops).ID
 			}
 		} else {
 			seedID = candidates[0].ID
@@ -201,24 +211,16 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 		return nil, fmt.Errorf("no concepts found in bundle to answer query")
 	}
 
-	depth := opts.Depth
-	if depth <= 0 {
-		depth = 2
-	}
 	maxChars := opts.MaxChars
 	if maxChars <= 0 {
-		maxChars = 16000
+		maxChars = assemblyOpts.MaxCharacters
 	}
+	assemblyOpts.MaxDepth = depth
+	assemblyOpts.MaxCharacters = maxChars
+	assemblyOpts.MaxTokens = maxChars / 4
 
 	// 1. Graph assembly
 	graph := assembly.BuildGraph(b)
-	assemblyOpts := assembly.AssemblyOptions{
-		MaxDepth:      depth,
-		MaxCharacters: maxChars,
-		MaxTokens:     maxChars / 4,
-		Direction:     assembly.DirectionBidirectional,
-		Format:        "xml",
-	}
 
 	res, err := assembly.AssembleContext(graph, seedID, assemblyOpts)
 	if err != nil {
@@ -247,7 +249,7 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 		modelName = os.Getenv("GEMINI_MODEL")
 	}
 	if modelName == "" {
-		modelName = "gemini-2.5-flash"
+		modelName = "gemini-3.5-flash-lite"
 	}
 
 	// If no API key is provided, return grounded offline assembly result

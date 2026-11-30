@@ -28,6 +28,8 @@ const (
 type AssemblyOptions struct {
 	// MaxDepth specifies the maximum link distance to traverse from the start concept.
 	MaxDepth int
+	// MaxHops specifies the maximum number of superseded_by links to follow.
+	MaxHops int
 	// MaxTokens is the estimated token budget for the output. If exceeded, traversal stops.
 	MaxTokens int
 	// MaxCharacters is the character budget for the output. If exceeded, traversal stops.
@@ -42,6 +44,7 @@ type AssemblyOptions struct {
 func DefaultOptions() AssemblyOptions {
 	return AssemblyOptions{
 		MaxDepth:      2,
+		MaxHops:       8,
 		MaxTokens:     4000,
 		MaxCharacters: 16000,
 		Direction:     DirectionBidirectional,

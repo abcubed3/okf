@@ -8,6 +8,12 @@ import (
 	"github.com/abcubed3/okf/pkg/bundle"
 )
 
+func TestDefaultOptionsMaxHops(t *testing.T) {
+	if got := DefaultOptions().MaxHops; got != 8 {
+		t.Errorf("DefaultOptions().MaxHops = %d, want 8", got)
+	}
+}
+
 func TestBuildGraphAndAssemble(t *testing.T) {
 	// Create a mock bundle
 	b := bundle.NewBundle("/mock/path")

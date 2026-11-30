@@ -12,8 +12,9 @@ This directory provides in-depth guides on using the `okf` CLI for various tasks
 
 1. [Authentication Guide](authentication.md) - Learn how to authenticate with Google Cloud services like BigQuery and Cloud Spanner.
 2. [Harvesting Data](harvesting.md) - Detailed examples of how to extract metadata from databases, Git repositories, and web pages.
-3. [Context Assembly & MCP](mcp-assembly.md) - Learn how to serve your OKF knowledge graph to AI agents using the Model Context Protocol (MCP) or compile it directly to XML.
-4. [Marketplace Publishing Guide](MARKETPLACE_PUBLISHING.md) - Guide for publishing `okf lint` to GitHub Marketplace and GitLab CI Catalog.
+3. [Context Assembly](assembly.md) - Learn how `okf` builds a knowledge graph from your OKF bundle and assembles deterministic context for AI agents.
+4. [Model Context Protocol (MCP)](mcp.md) - Serve your OKF bundle to MCP clients over Standard I/O or Streamable HTTP.
+5. [Marketplace Publishing Guide](MARKETPLACE_PUBLISHING.md) - Guide for publishing `okf lint` to GitHub Marketplace and GitLab CI Catalog.
 
 ---
 

@@ -503,6 +503,11 @@ func (c *Concept) IsStale(now time.Time) bool {
 	return !now.Before(t)
 }
 
+// IsDeprecated reports whether the concept has a deprecated lifecycle status.
+func (c *Concept) IsDeprecated() bool {
+	return c != nil && strings.EqualFold(strings.TrimSpace(string(c.Frontmatter.Status)), string(ConceptLifecycleDeprecated))
+}
+
 // CurrentVerifications returns the subset of Verified entries that are current per OKF Spec v0.3 §5.3:
 //   - When generated or generated.at is absent, all non-empty Verified entries are current.
 //   - When generated.at is present but unparseable, CurrentVerifications fails closed and returns nil.

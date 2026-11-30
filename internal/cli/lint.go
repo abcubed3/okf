@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/abcubed3/okf/pkg/bundle"
@@ -127,7 +126,7 @@ func RunLint(args []string) error {
 		if c.IsStale(now) {
 			staleCount++
 		}
-		if strings.EqualFold(string(c.Frontmatter.Status), string(bundle.ConceptLifecycleDeprecated)) {
+		if c.IsDeprecated() {
 			deprecatedCount++
 		}
 	}

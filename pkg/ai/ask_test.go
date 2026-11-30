@@ -2,6 +2,7 @@ package ai_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -147,4 +148,168 @@ func TestAskBundle_OfflineAssembly(t *testing.T) {
 	if len(resV02.Attestations) == 0 || !strings.Contains(resV02.Attestations[0], "SELECT SUM(amount) AS revenue") {
 		t.Errorf("Expected v0.2 Attested Computation query in Attestations, got: %+v", resV02.Attestations)
 	}
+}
+
+func TestFindSeedConcepts_UsesDefaultSupersededByMaxHops(t *testing.T) {
+	tests := []struct {
+		name                string
+		conceptCount        int
+		wantDeprecatedFinal bool
+	}{
+		{name: "exactly eight edges", conceptCount: 9},
+		{name: "nine edges stops after eight", conceptCount: 10, wantDeprecatedFinal: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			candidates := ai.FindSeedConcepts(createSupersededChain(tt.conceptCount), "legacy revenue")
+			if len(candidates) != 1 {
+				t.Fatalf("FindSeedConcepts() returned %d candidates, want 1", len(candidates))
+			}
+			if got, want := candidates[0].ID, "metrics/node-08"; got != want {
+				t.Errorf("FindSeedConcepts() resolved to %q, want %q", got, want)
+			}
+			if got := candidates[0].IsDeprecated(); got != tt.wantDeprecatedFinal {
+				t.Errorf("final concept deprecated = %v, want %v", got, tt.wantDeprecatedFinal)
+			}
+		})
+	}
+}
+
+func TestAskBundle_UsesMaxHopsIndependentlyOfDepth(t *testing.T) {
+	tests := []struct {
+		name          string
+		depth         int
+		wantNodeCount int
+	}{
+		{name: "graph depth one", depth: 1, wantNodeCount: 3},
+		{name: "graph depth two", depth: 2, wantNodeCount: 5},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := ai.AskBundle(context.Background(), createSupersededChain(11), "legacy revenue", ai.AskOptions{
+				SeedConcept: "metrics/node-00",
+				Depth:       tt.depth,
+			})
+			if err != nil {
+				t.Fatalf("AskBundle() error = %v", err)
+			}
+			if result.SeedConcept != "metrics/node-08" {
+				t.Errorf("AskBundle() seed = %q, want metrics/node-08 after eight superseded_by hops", result.SeedConcept)
+			}
+			if got := len(result.ReferencedConcepts); got != tt.wantNodeCount {
+				t.Errorf("graph depth %d assembled %d concepts, want %d", tt.depth, got, tt.wantNodeCount)
+			}
+		})
+	}
+}
+
+func TestAskBundle_SupersededByCycleStops(t *testing.T) {
+	b := bundle.NewBundle("/test")
+	b.Concepts["metrics/a"] = &bundle.Concept{
+		ID:   "metrics/a",
+		Path: "/test/metrics/a.md",
+		Frontmatter: bundle.Frontmatter{
+			Status:       bundle.ConceptLifecycleDeprecated,
+			SupersededBy: "/metrics/b.md",
+		},
+	}
+	b.Concepts["metrics/b"] = &bundle.Concept{
+		ID:   "metrics/b",
+		Path: "/test/metrics/b.md",
+		Frontmatter: bundle.Frontmatter{
+			Status:       bundle.ConceptLifecycleDeprecated,
+			SupersededBy: "/metrics/a.md",
+		},
+	}
+
+	result, err := ai.AskBundle(context.Background(), b, "cycle", ai.AskOptions{
+		SeedConcept: "metrics/a",
+		Depth:       5,
+	})
+	if err != nil {
+		t.Fatalf("AskBundle() error = %v", err)
+	}
+	if result.SeedConcept != "metrics/b" {
+		t.Errorf("AskBundle() seed = %q, want metrics/b before revisiting the cycle", result.SeedConcept)
+	}
+}
+
+func TestAskBundle_MaxCharsUsesAssemblerDefaultAndOverride(t *testing.T) {
+	tests := []struct {
+		name        string
+		maxChars    int
+		wantNodeCnt int
+		wantLastID  string
+	}{
+		{name: "default", maxChars: 0, wantNodeCnt: 2, wantLastID: "budget/b"},
+		{name: "negative uses default", maxChars: -1, wantNodeCnt: 2, wantLastID: "budget/b"},
+		{name: "custom limit", maxChars: 8000, wantNodeCnt: 1, wantLastID: "budget/a"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, err := ai.AskBundle(context.Background(), createCharacterBudgetBundle(), "budget", ai.AskOptions{
+				SeedConcept: "budget/a",
+				Depth:       2,
+				MaxChars:    tt.maxChars,
+			})
+			if err != nil {
+				t.Fatalf("AskBundle() error = %v", err)
+			}
+			if len(result.ReferencedConcepts) != tt.wantNodeCnt {
+				t.Fatalf("AskBundle() returned %d concepts, want %d: %v", len(result.ReferencedConcepts), tt.wantNodeCnt, result.ReferencedConcepts)
+			}
+			if got := result.ReferencedConcepts[len(result.ReferencedConcepts)-1]; got != tt.wantLastID {
+				t.Errorf("last assembled concept = %q, want %q", got, tt.wantLastID)
+			}
+		})
+	}
+}
+
+func createSupersededChain(conceptCount int) *bundle.Bundle {
+	b := bundle.NewBundle("/test")
+	b.OKFVersion = "0.3"
+	for i := 0; i < conceptCount; i++ {
+		id := fmt.Sprintf("metrics/node-%02d", i)
+		concept := &bundle.Concept{
+			ID:   id,
+			Path: "/test/" + id + ".md",
+			Frontmatter: bundle.Frontmatter{
+				Title:  "Replacement " + id,
+				Status: bundle.ConceptLifecycleStable,
+			},
+		}
+		if i == 0 {
+			concept.Frontmatter.Title = "Legacy Revenue"
+		}
+		if i+1 < conceptCount {
+			concept.Frontmatter.Status = bundle.ConceptLifecycleDeprecated
+			concept.Frontmatter.SupersededBy = fmt.Sprintf("/metrics/node-%02d.md", i+1)
+		}
+		b.Concepts[id] = concept
+	}
+	return b
+}
+
+func createCharacterBudgetBundle() *bundle.Bundle {
+	b := bundle.NewBundle("/test")
+	ids := []string{"budget/a", "budget/b", "budget/c"}
+	for i, id := range ids {
+		body := strings.Repeat("x", 6000)
+		if i+1 < len(ids) {
+			body += "\n[next](" + ids[i+1][len("budget/"):] + ".md)"
+		}
+		b.Concepts[id] = &bundle.Concept{
+			ID:   id,
+			Path: id + ".md",
+			Frontmatter: bundle.Frontmatter{
+				Type:  "Metric",
+				Title: id,
+			},
+			Body: body,
+		}
+	}
+	return b
 }
