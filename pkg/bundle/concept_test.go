@@ -826,3 +826,37 @@ func TestReviewRegressions_TrustWriterMergeAndSymlinkContainment(t *testing.T) {
 		t.Errorf("expected nested index.md root link to be anchored, got:\n%s", string(migratedIdxBytes))
 	}
 }
+
+func TestConceptResolvedQuery_NonAttestationIgnored(t *testing.T) {
+	dir := t.TempDir()
+	playbook := &bundle.Concept{
+		ID:             "playbooks/deploy",
+		Path:           "playbooks/deploy.md",
+		HasFrontmatter: true,
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Playbook",
+			Title: "Deploy",
+		},
+		Body: "# Computation\n```sql\nSELECT 1;\n```\n",
+	}
+	if q := playbook.ResolvedQuery(dir); q != "" {
+		t.Errorf("ResolvedQuery(%q) for Playbook = %q, want empty", dir, q)
+	}
+	if q := playbook.ResolvedQuery(""); q != "" {
+		t.Errorf("ResolvedQuery(\"\") for Playbook = %q, want empty", q)
+	}
+
+	att := &bundle.Concept{
+		ID:             "computations/mrr",
+		Path:           "computations/mrr.md",
+		HasFrontmatter: true,
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Attested Computation",
+			Title: "MRR",
+		},
+		Body: "# Computation\n```sql\nSELECT 42;\n```\n",
+	}
+	if q := att.ResolvedQuery(dir); q != "SELECT 42;" {
+		t.Errorf("ResolvedQuery(%q) for Attested Computation = %q, want %q", dir, q, "SELECT 42;")
+	}
+}

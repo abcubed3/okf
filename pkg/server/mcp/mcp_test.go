@@ -67,21 +67,26 @@ func TestMCPServer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to list tools: %v", err)
 	}
-	if len(tools.Tools) != 6 {
-		t.Errorf("expected 6 tools, got %d", len(tools.Tools))
+	if len(tools.Tools) != 8 {
+		t.Errorf("expected 8 tools (6 model+app, 2 app-only), got %d", len(tools.Tools))
 	}
 
-	// Verify tool names
-	expectedTools := map[string]bool{
-		"list_concepts":      true,
-		"search_concepts":    true,
-		"get_concept":        true,
-		"assemble_context":   true,
-		"export_agent_skill": true,
-		"ask_knowledge_base": true,
+	expectedModelTools := map[string]string{
+		"list_concepts":      uiExplorerURI,
+		"search_concepts":    uiExplorerURI,
+		"get_concept":        uiExplorerURI,
+		"assemble_context":   uiAssemblerURI,
+		"export_agent_skill": uiSkillURI,
+		"ask_knowledge_base": uiQAURI,
+	}
+	expectedAppOnlyTools := map[string]bool{
+		"get_bundle_graph": true,
+		"validate_bundle":  true,
 	}
 	for _, tl := range tools.Tools {
-		if !expectedTools[tl.Name] {
+		expectedURI, isModelTool := expectedModelTools[tl.Name]
+		isAppOnly := expectedAppOnlyTools[tl.Name]
+		if !isModelTool && !isAppOnly {
 			t.Errorf("unexpected tool: %s", tl.Name)
 		}
 
@@ -100,6 +105,28 @@ func TestMCPServer(t *testing.T) {
 		}
 		if !tl.Annotations.ReadOnlyHint {
 			t.Errorf("tool %q should be read-only", tl.Name)
+		}
+
+		uiMeta, ok := tl.Meta["ui"].(map[string]any)
+		if !ok {
+			t.Errorf("tool %q missing _meta.ui map", tl.Name)
+			continue
+		}
+		visRaw, _ := uiMeta["visibility"].([]any)
+		if isModelTool {
+			if gotURI, _ := uiMeta["resourceUri"].(string); gotURI != expectedURI {
+				t.Errorf("tool %q _meta.ui.resourceUri = %q, want %q", tl.Name, gotURI, expectedURI)
+			}
+			if len(visRaw) != 2 || visRaw[0] != "model" || visRaw[1] != "app" {
+				t.Errorf("tool %q _meta.ui.visibility = %v, want [model app]", tl.Name, visRaw)
+			}
+		} else if isAppOnly {
+			if len(visRaw) != 1 || visRaw[0] != "app" {
+				t.Errorf("app-only tool %q _meta.ui.visibility = %v, want [app]", tl.Name, visRaw)
+			}
+			if _, hasURI := uiMeta["resourceUri"]; hasURI {
+				t.Errorf("app-only tool %q should not declare resourceUri", tl.Name)
+			}
 		}
 	}
 

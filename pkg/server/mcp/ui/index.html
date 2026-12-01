@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OKF Knowledge Explorer</title>
+  <style>{{APP_CSS}}</style>
+</head>
+<body data-initial-view="{{INITIAL_VIEW}}">
+
+<header class="app-header">
+  <div class="header-brand">
+    <span class="logo-badge">OKF</span>
+    <strong class="bundle-name" id="bundle-name">OKF Bundle</strong>
+    <span class="version-pill" id="bundle-version" hidden></span>
+  </div>
+
+  <nav class="tab-bar" role="tablist" aria-label="OKF Views">
+    <button type="button" class="tab-btn active" id="tab-explorer" role="tab" data-view="explorer" aria-controls="view-explorer" aria-selected="true">Explorer</button>
+    <button type="button" class="tab-btn" id="tab-assembler" role="tab" data-view="assembler" aria-controls="view-assembler" aria-selected="false">Assembler</button>
+    <button type="button" class="tab-btn" id="tab-qa" role="tab" data-view="qa" aria-controls="view-qa" aria-selected="false">Q&amp;A</button>
+    <button type="button" class="tab-btn" id="tab-skill" role="tab" data-view="skill" aria-controls="view-skill" aria-selected="false">Skill</button>
+    <button type="button" class="tab-btn" id="tab-governance" role="tab" data-view="governance" aria-controls="view-governance" aria-selected="false">Governance</button>
+  </nav>
+
+  <div class="header-actions">
+    <span class="pending-badge" id="pending-badge" hidden>Loading...</span>
+    <button type="button" class="ctrl-btn" id="refresh-btn" title="Reload bundle graph from server">Refresh</button>
+    <button type="button" class="icon-btn" id="theme-btn" title="Toggle light/dark theme" aria-label="Toggle theme">
+      <svg id="sun-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" hidden>
+        <circle cx="12" cy="12" r="4"/>
+        <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+      </svg>
+      <svg id="moon-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+      </svg>
+    </button>
+  </div>
+</header>
+
+<div class="toast-banner" id="toast-banner" hidden></div>
+
+<main class="view-container">
+
+  <!-- ═══ View 1: Explorer ═══ -->
+  <section class="view-panel active" id="view-explorer" data-view="explorer" role="tabpanel" aria-labelledby="tab-explorer">
+    <aside class="explorer-sidebar">
+      <div class="sidebar-filters">
+        <div class="search-wrap">
+          <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
+          </svg>
+          <input id="exp-search" type="search" placeholder="Search concepts..." autocomplete="off">
+        </div>
+        <div class="filter-grid">
+          <select id="exp-filter-type" aria-label="Filter by type">
+            <option value="">All types</option>
+          </select>
+          <select id="exp-filter-tag" aria-label="Filter by tag">
+            <option value="">All tags</option>
+          </select>
+          <select id="exp-filter-status" aria-label="Filter by status">
+            <option value="">All statuses</option>
+            <option value="stable">Stable</option>
+            <option value="draft">Draft</option>
+            <option value="deprecated">Deprecated</option>
+          </select>
+          <select id="exp-filter-trust" aria-label="Filter by trust tier">
+            <option value="">All trust tiers</option>
+            <option value="human-reviewed">Human-reviewed</option>
+            <option value="machine-confirmed">Machine-confirmed</option>
+            <option value="unverified">Unverified</option>
+          </select>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="exp-exclude-deprecated">
+          <span>Hide deprecated</span>
+        </label>
+      </div>
+      <div class="sidebar-count" id="exp-count">0 concepts</div>
+      <nav class="nav-tree" id="exp-nav-tree"></nav>
+      <div class="sidebar-footer">
+        <button type="button" class="ctrl-btn full-width" id="exp-log-btn">Update Log</button>
+      </div>
+    </aside>
+
+    <div class="explorer-main">
+      <div class="graph-pane">
+        <div class="graph-toolbar">
+          <label class="ctrl-label" for="exp-layout-select">Layout</label>
+          <select class="ctrl-select" id="exp-layout-select">
+            <option value="cose">Force</option>
+            <option value="concentric">Concentric</option>
+            <option value="breadthfirst">Breadth-first</option>
+            <option value="circle">Circle</option>
+            <option value="grid">Grid</option>
+          </select>
+          <div class="toolbar-spacer"></div>
+          <button type="button" class="ctrl-btn" id="exp-zoom-in" title="Zoom in">+</button>
+          <button type="button" class="ctrl-btn" id="exp-zoom-out" title="Zoom out">-</button>
+          <button type="button" class="ctrl-btn" id="exp-fit-btn" title="Fit visible nodes">Fit</button>
+          <button type="button" class="ctrl-btn" id="exp-reset-btn" title="Reset selection &amp; filters">Reset</button>
+        </div>
+        <div class="graph-stage" id="graph-stage">
+          <svg id="graph-canvas" aria-label="Knowledge graph"></svg>
+          <div class="graph-tooltip" id="graph-tooltip" hidden></div>
+          <div class="graph-hint" id="graph-hint">Click a node or sidebar concept to inspect</div>
+        </div>
+      </div>
+
+      <section class="detail-pane" id="exp-detail">
+        <div class="empty-state" id="exp-detail-empty">
+          <p>Select a concept from the graph or sidebar to inspect metadata, trust signals, provenance, and links.</p>
+        </div>
+
+        <div class="log-overlay" id="exp-log-overlay" hidden>
+          <div class="log-header">
+            <h2>Bundle Update Log</h2>
+            <button type="button" class="ctrl-btn" id="exp-close-log">Close</button>
+          </div>
+          <div class="markdown-body" id="exp-log-body"></div>
+        </div>
+
+        <article class="detail-article" id="exp-detail-content" hidden>
+          <div class="detail-header">
+            <div class="detail-badges-top">
+              <span class="type-chip" id="detail-type"></span>
+              <span class="detail-id" id="detail-id"></span>
+            </div>
+            <h1 id="detail-title"></h1>
+            <div class="detail-actions">
+              <button type="button" class="ctrl-btn primary-btn" id="detail-pin-btn" data-cap="updateModelContext">Pin to Chat Context</button>
+              <button type="button" class="ctrl-btn" id="detail-ask-btn" data-cap="message">Ask AI</button>
+              <button type="button" class="ctrl-btn" id="detail-assemble-btn">Assemble</button>
+              <button type="button" class="ctrl-btn" id="detail-raw-btn">Raw Markdown</button>
+            </div>
+          </div>
+
+          <dl class="frontmatter-grid">
+            <dt>Description</dt><dd id="detail-description"></dd>
+            <dt>Resource</dt><dd id="detail-resource"></dd>
+            <dt>Tags</dt><dd id="detail-tags"></dd>
+          </dl>
+
+          <div class="trust-strip" id="detail-trust"></div>
+          <div id="detail-attestation"></div>
+
+          <div class="raw-drawer" id="detail-raw-drawer" hidden>
+            <div class="raw-drawer-header">
+              <span>Raw Document (<code id="detail-raw-uri"></code>)</span>
+              <button type="button" class="ctrl-btn" id="detail-raw-copy">Copy</button>
+            </div>
+            <pre><code id="detail-raw-code"></code></pre>
+          </div>
+
+          <hr class="section-divider">
+
+          <div class="markdown-body" id="detail-body"></div>
+
+          <section class="detail-subsec" id="detail-backlinks" hidden>
+            <h2>Cited by</h2>
+            <ul class="backlinks-list" id="backlinks-list"></ul>
+          </section>
+
+          <section class="detail-subsec" id="detail-provenance" hidden>
+            <h2>Sources &amp; Provenance</h2>
+            <div class="cards-stack" id="provenance-list"></div>
+          </section>
+
+          <section class="detail-subsec" id="detail-citations" hidden>
+            <h2>Citations</h2>
+            <div class="cards-stack" id="citations-list"></div>
+          </section>
+        </article>
+      </section>
+    </div>
+  </section>
+
+  <!-- ═══ View 2: Context Assembly Playground ═══ -->
+  <section class="view-panel" id="view-assembler" data-view="assembler" role="tabpanel" aria-labelledby="tab-assembler" hidden>
+    <div class="assembler-layout">
+      <div class="panel-card assembler-controls">
+        <h2 class="panel-title">Traversal Controls</h2>
+        <div class="form-row">
+          <label for="asm-id-input">Start Concept ID</label>
+          <input id="asm-id-input" list="asm-id-list" placeholder="e.g. tables/users" autocomplete="off">
+          <datalist id="asm-id-list"></datalist>
+        </div>
+
+        <div class="form-row">
+          <label for="asm-depth">Depth: <strong id="asm-depth-val">2</strong> (0–10)</label>
+          <input id="asm-depth" type="range" min="0" max="10" step="1" value="2">
+        </div>
+
+        <div class="form-row">
+          <label>Direction</label>
+          <div class="segmented" id="asm-direction-group" role="group" aria-label="Traversal direction">
+            <button type="button" class="seg-btn" data-dir="outbound">Outbound</button>
+            <button type="button" class="seg-btn" data-dir="inbound">Inbound</button>
+            <button type="button" class="seg-btn active" data-dir="bidirectional">Bidirectional</button>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="asm-max-chars">Max Characters (1–200,000) · Derived Max Tokens: <strong id="asm-max-tokens-val">4000</strong></label>
+          <div class="inline-pair">
+            <input id="asm-max-chars-range" type="range" min="500" max="200000" step="500" value="16000">
+            <input id="asm-max-chars" type="number" min="1" max="200000" value="16000">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>Format</label>
+          <div class="segmented" id="asm-format-group" role="group" aria-label="Output format">
+            <button type="button" class="seg-btn active" data-fmt="xml">XML</button>
+            <button type="button" class="seg-btn" data-fmt="markdown">Markdown</button>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="button" class="ctrl-btn primary-btn" id="asm-run-btn">Assemble Context</button>
+        </div>
+      </div>
+
+      <div class="panel-card assembler-budget">
+        <h2 class="panel-title">Token Budget Monitor</h2>
+        <div class="budget-meters">
+          <div class="meter-row">
+            <div class="meter-label">
+              <span>Tokens</span>
+              <span id="asm-tokens-summary">0 / 4000</span>
+            </div>
+            <div class="meter-track"><div class="meter-fill" id="asm-tokens-bar"></div></div>
+          </div>
+          <div class="meter-row">
+            <div class="meter-label">
+              <span>Characters</span>
+              <span id="asm-chars-summary">0 / 16000</span>
+            </div>
+            <div class="meter-track"><div class="meter-fill" id="asm-chars-bar"></div></div>
+          </div>
+        </div>
+        <div class="node-stats-wrap">
+          <h3>Included Nodes (BFS Order)</h3>
+          <div id="asm-nodes-list" class="node-stats-list">
+            <div class="muted-note">Run assembly or call <code>assemble_context</code> to view node token breakdown.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel-card assembler-preview">
+        <div class="preview-header">
+          <h2 class="panel-title">Assembled Output Preview</h2>
+          <div class="preview-actions">
+            <button type="button" class="ctrl-btn" id="asm-copy-btn">Copy</button>
+            <button type="button" class="ctrl-btn primary-btn" id="asm-ctx-btn" data-cap="updateModelContext">Send to Model Context</button>
+            <button type="button" class="ctrl-btn" id="asm-ask-btn" data-cap="message">Ask AI about Context</button>
+          </div>
+        </div>
+        <pre class="code-preview"><code id="asm-output-code"></code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ View 3: Grounded Q&A & Attestations ═══ -->
+  <section class="view-panel" id="view-qa" data-view="qa" role="tabpanel" aria-labelledby="tab-qa" hidden>
+    <div class="qa-layout">
+      <div class="panel-card qa-form-card">
+        <h2 class="panel-title">Grounded Knowledge Base Q&amp;A</h2>
+        <div class="qa-form-grid">
+          <div class="form-row qa-query-row">
+            <label for="qa-query-input">Question</label>
+            <input id="qa-query-input" type="text" placeholder="Ask a question grounded in this OKF bundle...">
+          </div>
+          <div class="form-row">
+            <label for="qa-seed-input">Seed Concept (optional)</label>
+            <input id="qa-seed-input" list="asm-id-list" placeholder="Auto-select best match">
+          </div>
+          <div class="form-row">
+            <label for="qa-depth-input">Depth (0–10)</label>
+            <input id="qa-depth-input" type="number" min="0" max="10" value="2">
+          </div>
+          <div class="form-row qa-submit-row">
+            <button type="button" class="ctrl-btn primary-btn" id="qa-ask-btn">Ask Knowledge Base</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="qa-results-grid">
+        <div class="panel-card qa-answer-card">
+          <div class="preview-header">
+            <h2 class="panel-title">Grounded Answer</h2>
+            <button type="button" class="ctrl-btn" id="qa-pin-btn" data-cap="updateModelContext" hidden>Pin Grounding to Context</button>
+          </div>
+          <div class="notice-banner" id="qa-offline-banner" hidden>
+            Offline grounded summary mode (<code>GEMINI_API_KEY</code> is not configured). Showing retrieved concept context and attested queries.
+          </div>
+          <div class="markdown-body" id="qa-answer-body">
+            <p class="muted-note">Ask a question above or run <code>ask_knowledge_base</code> to view grounded answers and attested computations.</p>
+          </div>
+
+          <div class="grounding-trail" id="qa-trail" hidden>
+            <div class="trail-group">
+              <span class="trail-label">Seed Concept:</span>
+              <span id="qa-seed-chip"></span>
+            </div>
+            <div class="trail-group">
+              <span class="trail-label">Referenced Concepts:</span>
+              <div class="chip-list" id="qa-ref-chips"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel-card qa-attestations-card">
+          <h2 class="panel-title">Attested Computations (Read-Only)</h2>
+          <p class="muted-note">Computations are inspected read-only with parameter preview; queries are never executed from this UI.</p>
+          <div class="cards-stack" id="qa-attestations-list"></div>
+          <div id="qa-fallback-queries" hidden>
+            <h3 class="sub-heading">Verified Queries</h3>
+            <div class="cards-stack" id="qa-fallback-list"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ View 4: Agent Skill Workbench ═══ -->
+  <section class="view-panel" id="view-skill" data-view="skill" role="tabpanel" aria-labelledby="tab-skill" hidden>
+    <div class="skill-layout">
+      <div class="panel-card skill-controls">
+        <h2 class="panel-title">Agent Skill Workbench</h2>
+        <div class="form-row">
+          <label for="skill-name">Skill Name</label>
+          <input id="skill-name" type="text" value="okf-domain-knowledge" placeholder="okf-domain-knowledge">
+        </div>
+        <div class="form-row">
+          <label for="skill-desc">Activation Description (optional)</label>
+          <textarea id="skill-desc" rows="2" placeholder="Describe when an IDE coding agent should activate this skill..."></textarea>
+        </div>
+        <div class="form-row">
+          <label for="skill-tag">Filter by Tag</label>
+          <select id="skill-tag"><option value="">All tags</option></select>
+        </div>
+        <div class="form-row">
+          <label for="skill-type">Filter by Concept Type</label>
+          <select id="skill-type"><option value="">All types</option></select>
+        </div>
+        <label class="checkbox-row">
+          <input type="checkbox" id="skill-attestations" checked>
+          <span>Include sanctioned computation queries</span>
+        </label>
+        <div class="form-actions">
+          <button type="button" class="ctrl-btn primary-btn" id="skill-generate-btn">Export Skill</button>
+        </div>
+        <div class="error-banner" id="skill-error-banner" hidden></div>
+      </div>
+
+      <div class="panel-card skill-preview">
+        <div class="preview-header">
+          <div>
+            <h2 class="panel-title">SKILL.md Output</h2>
+            <span class="muted-note" id="skill-stats">0 chars · 0 lines</span>
+          </div>
+          <div class="preview-actions">
+            <div class="segmented" id="skill-mode-group">
+              <button type="button" class="seg-btn active" data-mode="raw">Raw</button>
+              <button type="button" class="seg-btn" data-mode="rendered">Rendered</button>
+            </div>
+            <button type="button" class="ctrl-btn" id="skill-copy-btn">Copy SKILL.md</button>
+          </div>
+        </div>
+        <pre class="code-preview" id="skill-raw-wrap"><code id="skill-raw-code"></code></pre>
+        <div class="markdown-body" id="skill-rendered-wrap" hidden></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══ View 5: Governance & Lint Health ═══ -->
+  <section class="view-panel" id="view-governance" data-view="governance" role="tabpanel" aria-labelledby="tab-governance" hidden>
+    <div class="gov-layout">
+      <div class="panel-card gov-header-card">
+        <div>
+          <h2 class="panel-title">Bundle Governance &amp; Validation</h2>
+          <p class="muted-note">Runs offline conformance checks via <code>validate_bundle</code> against the currently loaded bundle.</p>
+        </div>
+        <div class="gov-controls">
+          <div class="gov-summary" id="gov-summary"></div>
+          <select id="gov-severity-filter" class="ctrl-select" aria-label="Filter by severity">
+            <option value="">All severities</option>
+            <option value="ERROR">Errors only</option>
+            <option value="WARNING">Warnings only</option>
+          </select>
+          <button type="button" class="ctrl-btn primary-btn" id="gov-run-btn">Re-validate</button>
+        </div>
+      </div>
+
+      <div class="panel-card gov-table-card">
+        <table class="gov-table">
+          <thead>
+            <tr>
+              <th>Severity</th>
+              <th>Concept</th>
+              <th>Path</th>
+              <th>Message</th>
+            </tr>
+          </thead>
+          <tbody id="gov-issues-body">
+            <tr><td colspan="4" class="muted-note">Open this tab or click Re-validate to inspect conformance issues.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>{{BRIDGE_JS}}</script>
+<script>{{MARKDOWN_JS}}</script>
+<script>{{GRAPH_JS}}</script>
+<script>{{APP_JS}}</script>
+</body>
+</html>

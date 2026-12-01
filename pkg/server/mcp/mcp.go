@@ -4,8 +4,10 @@ package mcp
 
 import (
 	"context"
+	"crypto/subtle"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -53,12 +55,21 @@ func NewMCPServer(bundlePath string) (*Server, error) {
 	}
 	g := assembly.BuildGraph(b)
 
+	caps := &sdk.ServerCapabilities{
+		Logging: &sdk.LoggingCapabilities{},
+	}
+	caps.AddExtension(uiExtensionID, map[string]any{
+		"mimeTypes": []string{uiMIMEType},
+	})
+
 	sdkServer := sdk.NewServer(
 		&sdk.Implementation{
 			Name:    "okf-server",
 			Version: "1.0.0",
 		},
-		nil,
+		&sdk.ServerOptions{
+			Capabilities: caps,
+		},
 	)
 
 	s := &Server{
@@ -154,6 +165,9 @@ func (s *Server) registerCapabilities() {
 		}, nil
 	})
 
+	// 2b. UI App Resources and Graph JSON
+	s.registerUIResources()
+
 	// 3. Prompts: okf_concept_context
 	s.sdkServer.AddPrompt(&sdk.Prompt{
 		Name:        "okf_concept_context",
@@ -215,41 +229,51 @@ func (s *Server) registerCapabilities() {
 		ReadOnlyHint:    true,
 	}
 
+	modelAndApp := []string{"model", "app"}
+
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "list_concepts",
 		Description: "List all concepts in the OKF bundle with their types and descriptions.",
 		Annotations: commonToolAnnotation,
+		Meta:        uiToolMetaWithEntrypoints(uiExplorerURI, modelAndApp, "OKF Explorer"),
 	}, s.handleListConcepts)
 
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "search_concepts",
 		Description: "Search concepts in the OKF bundle by query (matching ID, title, description, or tags) or filter by type or tag.",
 		Annotations: commonToolAnnotation,
+		Meta:        uiToolMeta(uiExplorerURI, modelAndApp),
 	}, s.handleSearchConcepts)
 
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "get_concept",
 		Description: "Retrieve a specific OKF concept document by its unique ID (e.g. tables/users).",
 		Annotations: commonToolAnnotation,
+		Meta:        uiToolMeta(uiExplorerURI, modelAndApp),
 	}, s.handleGetConcept)
 
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "assemble_context",
 		Description: "Build a pruned, cohesive context subset of the concept graph starting from a concept ID, traversing related links.",
 		Annotations: commonToolAnnotation,
+		Meta:        uiToolMeta(uiAssemblerURI, modelAndApp),
 	}, s.handleAssembleContext)
 
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "export_agent_skill",
 		Description: "Compile the OKF bundle (or a filtered tag/type subset) into an AI Agent Skill (SKILL.md) for IDE coding agents.",
 		Annotations: commonToolAnnotation,
+		Meta:        uiToolMeta(uiSkillURI, modelAndApp),
 	}, s.handleExportAgentSkill)
 
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "ask_knowledge_base",
 		Description: "Answer natural language questions grounded strictly against the OKF bundle concepts and attested computations.",
 		Annotations: commonToolAnnotation,
+		Meta:        uiToolMeta(uiQAURI, modelAndApp),
 	}, s.handleAskKnowledgeBase)
+
+	s.registerAppOnlyTools(commonToolAnnotation)
 }
 
 // StartStdio starts the server using the standard input/output transport.
@@ -259,6 +283,18 @@ func (s *Server) StartStdio(ctx context.Context) error {
 	}
 	transport := &sdk.StdioTransport{}
 	return s.sdkServer.Run(ctx, transport)
+}
+
+func isAllowedLocalOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
 // StartHTTP starts the server using HTTP transport (HTTP/streaming endpoint).
@@ -280,10 +316,11 @@ func (s *Server) StartHTTP(addr string) error {
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			// Restrict origin to localhost / local IP addresses
-			if strings.HasPrefix(origin, "http://localhost") || strings.HasPrefix(origin, "http://127.0.0.1") ||
-				strings.HasPrefix(origin, "https://localhost") || strings.HasPrefix(origin, "https://127.0.0.1") {
+			if isAllowedLocalOrigin(origin) {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Access-Control-Allow-Credentials", "true")
+				w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id")
+				w.Header().Add("Vary", "Origin")
 			} else {
 				http.Error(w, "Forbidden origin", http.StatusForbidden)
 				return
@@ -291,8 +328,8 @@ func (s *Server) StartHTTP(addr string) error {
 		}
 
 		if r.Method == "OPTIONS" {
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version")
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -307,7 +344,7 @@ func (s *Server) StartHTTP(addr string) error {
 				}
 			}
 
-			if reqToken != s.Token {
+			if subtle.ConstantTimeCompare([]byte(reqToken), []byte(s.Token)) != 1 {
 				http.Error(w, "Unauthorized: invalid or missing token", http.StatusUnauthorized)
 				return
 			}
@@ -488,7 +525,7 @@ func (s *Server) handleListConcepts(ctx context.Context, req *sdk.CallToolReques
 	defer s.mu.RUnlock()
 
 	excludeDep := args.ExcludeDeprecated != nil && *args.ExcludeDeprecated
-	var list []ConceptSummary
+	list := make([]ConceptSummary, 0)
 	for _, id := range sortedValidConceptIDs(s.bundle) {
 		c := s.bundle.Concepts[id]
 		if excludeDep && c.IsDeprecated() {
@@ -532,7 +569,7 @@ func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequ
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	var results []ConceptSummary
+	results := make([]ConceptSummary, 0)
 	qTokens := tokenize(args.Query)
 	filterType := strings.ToLower(args.Type)
 	filterTag := strings.ToLower(args.Tag)
@@ -603,10 +640,13 @@ type GetConceptArgs struct {
 
 // GetConceptResult provides the full content of a requested concept.
 type GetConceptResult struct {
-	ID          string      `json:"id"`
-	Path        string      `json:"path"`
-	Frontmatter interface{} `json:"frontmatter"`
-	Body        string      `json:"body"`
+	ID            string            `json:"id"`
+	Path          string            `json:"path"`
+	Frontmatter   interface{}       `json:"frontmatter"`
+	Body          string            `json:"body"`
+	TrustTier     string            `json:"trust_tier,omitempty"`
+	ResolvedQuery string            `json:"resolved_query,omitempty"`
+	Citations     []bundle.Citation `json:"citations,omitempty"`
 }
 
 // handleGetConcept retrieves a specific OKF concept document by its unique ID.
@@ -628,10 +668,13 @@ func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest,
 				},
 			},
 		}, GetConceptResult{
-			ID:          c.ID,
-			Path:        c.Path,
-			Frontmatter: c.Frontmatter,
-			Body:        c.Body,
+			ID:            c.ID,
+			Path:          c.Path,
+			Frontmatter:   c.Frontmatter,
+			Body:          c.Body,
+			TrustTier:     c.TrustTier(),
+			ResolvedQuery: c.ResolvedQuery(s.bundle.Path),
+			Citations:     c.Citations,
 		}, nil
 }
 
@@ -695,6 +738,11 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 		return nil, AssembleContextResult{}, err
 	}
 
+	nodes := res.Nodes
+	if nodes == nil {
+		nodes = []assembly.NodeStat{}
+	}
+
 	return &sdk.CallToolResult{
 			Content: []sdk.Content{
 				&sdk.TextContent{
@@ -705,7 +753,7 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 			Context:         res.Context,
 			TotalTokens:     res.TotalTokens,
 			TotalCharacters: res.TotalCharacters,
-			Nodes:           res.Nodes,
+			Nodes:           nodes,
 		}, nil
 }
 
@@ -822,6 +870,15 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		return nil, AskKnowledgeBaseResult{}, err
 	}
 
+	refConcepts := res.ReferencedConcepts
+	if refConcepts == nil {
+		refConcepts = []string{}
+	}
+	attestations := res.Attestations
+	if attestations == nil {
+		attestations = []string{}
+	}
+
 	return &sdk.CallToolResult{
 			Content: []sdk.Content{
 				&sdk.TextContent{
@@ -832,7 +889,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 			Query:              res.Query,
 			Answer:             res.Answer,
 			SeedConcept:        res.SeedConcept,
-			ReferencedConcepts: res.ReferencedConcepts,
-			Attestations:       res.Attestations,
+			ReferencedConcepts: refConcepts,
+			Attestations:       attestations,
 		}, nil
 }
