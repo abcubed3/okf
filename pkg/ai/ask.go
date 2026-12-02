@@ -265,8 +265,6 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 			offlineAns.WriteString("\n```\n\n")
 		}
 
-		offlineAns.WriteString("*(Set GEMINI_API_KEY or pass --api-key to enable full generative AI answer synthesis)*\n")
-
 		return &AskResult{
 			Query:              query,
 			Answer:             offlineAns.String(),
