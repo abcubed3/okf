@@ -10,7 +10,7 @@ This document outlines the guidelines and workflow for contributing to OKF-go. F
 
 ### System Requirements
 
-- Go `1.26` or higher
+- Go `1.27` or higher
 
 ### Building the CLI Tool
 
@@ -30,7 +30,7 @@ okf help
 
 ### Prerequisites
 
-- **Go**: Version `1.26` or higher.
+- **Go**: Version `1.27` or higher.
 - **Task**: The [Taskfile](https://taskfile.dev) runner is used to manage development workflows.
   - On macOS: `brew install go-task`
   - On Linux: `sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d`
@@ -153,6 +153,7 @@ task release:status
 The recommended way to trigger a release is using the `task` commands. These commands ensure your working tree is clean, enforce valid semantic versioning (`vMAJOR.MINOR.PATCH`), prevent accidental duplicate tags (protecting the immutable Go module proxy cache), and create annotated tags (`git tag -a`):
 
 #### Automated Version Bumping
+
 Automatically bump the version from the latest git tag and push to `origin`:
 
 ```bash
@@ -167,6 +168,7 @@ task tag:major
 ```
 
 #### Specifying an Explicit Version
+
 To tag an explicit version:
 
 ```bash
@@ -178,6 +180,7 @@ TAG=v1.0.4 task tag
 ```
 
 #### Optional Flags & Configuration
+
 - **Custom annotation message:** `MESSAGE="Release v1.0.4: feature summary" task tag:patch`
 - **Dry run preview (do not create or push):** `DRY_RUN=true task tag:patch`
 - **Create local tag only (skip push):** `PUSH=false task tag -- v1.0.4`

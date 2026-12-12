@@ -8,7 +8,7 @@ The `pkg` directory provides the public Go SDK (`github.com/abcubed3/okf/pkg/...
 
 ## Installation
 
-Requires Go `1.26` or newer:
+Requires Go `1.27` or newer:
 
 ```bash
 go get github.com/abcubed3/okf@latest
