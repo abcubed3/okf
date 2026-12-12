@@ -496,13 +496,13 @@ func ParseOKFTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// Type returns the concept type string from frontmatter, or an empty string if not present. Per OKF Spec §5.2, Type is required for all concepts.
+// Type returns the concept type string from frontmatter, or an empty string if absent.
+// Per OKF Spec §4 and §11, a non-empty type is required for all concept documents.
 func (c *Concept) Type() string {
-	// TODO: Refactor this since Type should always exist
-	if c.HasFrontmatter {
-		return c.Frontmatter.Type
+	if c == nil {
+		return ""
 	}
-	return ""
+	return c.Frontmatter.Type
 }
 
 // IsStale checks if the concept's StaleAfter timestamp is at or past the given reference time (now >= stale_after, OKF Spec §5.5).

@@ -7,8 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math/big"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -30,17 +30,62 @@ type Attester interface {
 // Definition is an immutable snapshot of an OKF Attested Computation.
 // Its accessors return copies of mutable data.
 type Definition struct {
-	id         string
-	runtime    string
-	program    []byte
-	parameters []bundle.Parameter
-	executor   *bundle.Executor
-	attester   *bundle.Attester
+	id          string
+	title       string
+	description string
+	status      bundle.ConceptLifecycleStatus
+	staleAfter  string
+	trustTier   string
+	runtime     string
+	program     []byte
+	parameters  []bundle.Parameter
+	executor    *bundle.Executor
+	attester    *bundle.Attester
 }
 
 // ID returns the concept ID within its bundle.
 func (d Definition) ID() string {
 	return d.id
+}
+
+// Title returns the concept title, if declared.
+func (d Definition) Title() string {
+	return d.title
+}
+
+// Description returns the concept description, if declared.
+func (d Definition) Description() string {
+	return d.description
+}
+
+// Status returns the concept lifecycle status, if declared.
+func (d Definition) Status() bundle.ConceptLifecycleStatus {
+	return d.status
+}
+
+// StaleAfter returns the declared RFC3339 stale_after timestamp, if any.
+func (d Definition) StaleAfter() string {
+	return d.staleAfter
+}
+
+// TrustTier returns the concept's derived OKF verification tier at load time.
+func (d Definition) TrustTier() string {
+	if d.trustTier == "" {
+		return bundle.TrustTierUnverified
+	}
+	return d.trustTier
+}
+
+// IsStale reports whether the definition's stale_after timestamp is at or past now.
+func (d Definition) IsStale(now time.Time) bool {
+	if d.staleAfter == "" {
+		return false
+	}
+	t, ok := bundle.ParseOKFTimestamp(d.staleAfter)
+	if !ok {
+		return false
+	}
+	return !now.Before(t)
 }
 
 // Runtime returns the declared execution runtime.
@@ -69,7 +114,9 @@ func (d Definition) ExecutorSpec() *bundle.Executor {
 		return nil
 	}
 	executor := *d.executor
-	executor.Receipt = append([]string(nil), d.executor.Receipt...)
+	if d.executor.Receipt != nil {
+		executor.Receipt = append([]string(nil), d.executor.Receipt...)
+	}
 	executor.Extra = cloneStringAnyMap(d.executor.Extra)
 	return &executor
 }
@@ -111,8 +158,8 @@ type Verdict struct {
 
 // Load parses a bundle and returns the identified Attested Computation.
 func Load(ctx context.Context, bundlePath, conceptID string) (Definition, error) {
-	if ctx == nil {
-		return Definition{}, fmt.Errorf("context is nil")
+	if err := contextError(ctx); err != nil {
+		return Definition{}, err
 	}
 	b, err := parser.ParseBundle(ctx, bundlePath)
 	if err != nil {
@@ -146,15 +193,21 @@ func FromBundle(b *bundle.Bundle, conceptID string) (Definition, error) {
 		return Definition{}, fmt.Errorf("attested computation %q has no runtime", conceptID)
 	}
 
+	hasLegacyQuery := c.Frontmatter.Attestation != nil && strings.TrimSpace(c.Frontmatter.Attestation.Query) != ""
+	if !hasLegacyQuery && c.InlineComputation() == "" {
+		if compPath := strings.TrimSpace(c.Frontmatter.Computation); compPath != "" && strings.TrimSpace(b.Path) == "" {
+			return Definition{}, fmt.Errorf("resolve computation %q: bundle path is required to load computation file %q", conceptID, compPath)
+		}
+	}
+
 	program, err := c.ResolveComputation(b.Path)
 	if err != nil {
 		return Definition{}, fmt.Errorf("resolve computation %q: %w", conceptID, err)
 	}
 	if strings.TrimSpace(program) == "" {
-		return Definition{}, fmt.Errorf("attested computation %q has no computation . This concept is not attestable.", conceptID)
+		return Definition{}, fmt.Errorf("attested computation %q has no computation", conceptID)
 	}
 
-	// TODO: Reuse validator for bundle.Parameter
 	parameters := append([]bundle.Parameter(nil), c.Frontmatter.Parameters...)
 	seen := make(map[string]struct{}, len(parameters))
 	for i, parameter := range parameters {
@@ -162,7 +215,8 @@ func FromBundle(b *bundle.Bundle, conceptID string) (Definition, error) {
 		if name == "" {
 			return Definition{}, fmt.Errorf("attested computation %q parameter %d has no name", conceptID, i)
 		}
-		if strings.TrimSpace(parameter.Type) == "" {
+		paramType := strings.TrimSpace(parameter.Type)
+		if paramType == "" {
 			return Definition{}, fmt.Errorf("attested computation %q parameter %q has no type", conceptID, name)
 		}
 		if _, exists := seen[name]; exists {
@@ -170,25 +224,50 @@ func FromBundle(b *bundle.Bundle, conceptID string) (Definition, error) {
 		}
 		seen[name] = struct{}{}
 		parameters[i].Name = name
+		parameters[i].Type = paramType
 	}
 
 	definition := Definition{
-		id:         c.ID,
-		runtime:    runtime,
-		program:    []byte(program),
-		parameters: parameters,
+		id:          c.ID,
+		title:       c.Frontmatter.Title,
+		description: c.Frontmatter.Desc,
+		status:      bundle.ConceptLifecycleStatus(strings.TrimSpace(string(c.Frontmatter.Status))),
+		staleAfter:  strings.TrimSpace(c.Frontmatter.StaleAfter),
+		trustTier:   c.TrustTier(),
+		runtime:     runtime,
+		program:     []byte(program),
+		parameters:  parameters,
 	}
 	if definition.id == "" {
 		definition.id = conceptID
 	}
 	if c.Frontmatter.Executor != nil {
 		executor := *c.Frontmatter.Executor
-		executor.Receipt = append([]string(nil), executor.Receipt...)
+		executor.Resource = strings.TrimSpace(executor.Resource)
+		if len(executor.Receipt) > 0 {
+			receiptFields := make([]string, 0, len(executor.Receipt))
+			seenReceipt := make(map[string]struct{}, len(executor.Receipt))
+			for i, field := range executor.Receipt {
+				trimmed := strings.TrimSpace(field)
+				if trimmed == "" {
+					return Definition{}, fmt.Errorf("attested computation %q executor.receipt[%d] is empty", conceptID, i)
+				}
+				if _, exists := seenReceipt[trimmed]; exists {
+					continue
+				}
+				seenReceipt[trimmed] = struct{}{}
+				receiptFields = append(receiptFields, trimmed)
+			}
+			executor.Receipt = receiptFields
+		} else {
+			executor.Receipt = nil
+		}
 		executor.Extra = cloneStringAnyMap(executor.Extra)
 		definition.executor = &executor
 	}
 	if c.Frontmatter.Attester != nil {
 		attester := *c.Frontmatter.Attester
+		attester.Resource = strings.TrimSpace(attester.Resource)
 		attester.Extra = cloneStringAnyMap(attester.Extra)
 		definition.attester = &attester
 	}
@@ -269,6 +348,9 @@ func (r *Runner) RegisterAttester(resource string, attester Attester) error {
 // Execute validates parameters, selects the registered executor for the
 // definition's runtime, and returns its receipt.
 func (r *Runner) Execute(ctx context.Context, definition Definition, parameters map[string]any) (Receipt, error) {
+	if r == nil {
+		return Receipt{}, fmt.Errorf("runner is nil")
+	}
 	if err := validateDefinition(definition); err != nil {
 		return Receipt{}, err
 	}
@@ -285,7 +367,7 @@ func (r *Runner) Execute(ctx context.Context, definition Definition, parameters 
 	}
 	receipt, err := executor.Execute(ctx, ExecutionRequest{
 		Definition: definition,
-		Parameters: cloneParameters(parameters),
+		Parameters: cloneStringAnyMap(parameters),
 	})
 	if err != nil {
 		return Receipt{}, fmt.Errorf("execute computation %q: %w", definition.id, err)
@@ -300,6 +382,9 @@ func (r *Runner) Execute(ctx context.Context, definition Definition, parameters 
 // the definition. A negative verdict is returned without converting it to an
 // error.
 func (r *Runner) Attest(ctx context.Context, definition Definition, receipt Receipt) (Verdict, error) {
+	if r == nil {
+		return Verdict{}, fmt.Errorf("runner is nil")
+	}
 	if err := validateDefinition(definition); err != nil {
 		return Verdict{}, err
 	}
@@ -390,14 +475,14 @@ func validateParameters(definition Definition, parameters map[string]any) error 
 			}
 			continue
 		}
-		if err := validateParameterValue(parameter.Type, value); err != nil {
+		if err := validateParameterValue(parameter.Type, parameter.Required, value); err != nil {
 			return fmt.Errorf("invalid parameter %q for computation %q: %w", name, definition.id, err)
 		}
 	}
 	return nil
 }
 
-func validateParameterValue(parameterType string, value any) error {
+func validateParameterValue(parameterType string, required bool, value any) error {
 	encoded, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("value is not JSON-serializable: %w", err)
@@ -408,22 +493,27 @@ func validateParameterValue(parameterType string, value any) error {
 	if err := decoder.Decode(&normalized); err != nil {
 		return fmt.Errorf("decode JSON value: %w", err)
 	}
+	if normalized == nil {
+		if required {
+			return fmt.Errorf("value cannot be null")
+		}
+		return nil
+	}
 
 	mismatch := func(expected string) error {
 		return fmt.Errorf("expected %s, got %T", expected, value)
 	}
 	switch strings.ToLower(strings.TrimSpace(parameterType)) {
 	case "string":
+		if isByteSlice(value) {
+			return mismatch("string")
+		}
 		if _, ok := normalized.(string); !ok {
 			return mismatch("string")
 		}
 	case "integer", "int":
 		number, ok := normalized.(json.Number)
-		if !ok {
-			return mismatch("integer")
-		}
-		rational, ok := new(big.Rat).SetString(number.String())
-		if !ok || !rational.IsInt() {
+		if !ok || !isJSONInteger(number.String()) {
 			return mismatch("integer")
 		}
 	case "number", "float":
@@ -435,6 +525,9 @@ func validateParameterValue(parameterType string, value any) error {
 			return mismatch("boolean")
 		}
 	case "date":
+		if isByteSlice(value) {
+			return mismatch("date string (YYYY-MM-DD)")
+		}
 		date, ok := normalized.(string)
 		if !ok {
 			return mismatch("date string (YYYY-MM-DD)")
@@ -443,6 +536,9 @@ func validateParameterValue(parameterType string, value any) error {
 			return fmt.Errorf("expected date string (YYYY-MM-DD), got %q", date)
 		}
 	case "datetime", "timestamp":
+		if isByteSlice(value) {
+			return mismatch("RFC3339 timestamp")
+		}
 		timestamp, ok := normalized.(string)
 		if !ok {
 			return mismatch("RFC3339 timestamp")
@@ -460,6 +556,58 @@ func validateParameterValue(parameterType string, value any) error {
 		}
 	}
 	return nil
+}
+
+func isByteSlice(value any) bool {
+	t := reflect.TypeOf(value)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t != nil && t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8
+}
+
+func isJSONInteger(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '-' {
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	mantissa := s
+	expStr := ""
+	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
+		mantissa = s[:idx]
+		expStr = s[idx+1:]
+	}
+	intPart, fracPart, _ := strings.Cut(mantissa, ".")
+	if intPart == "" {
+		return false
+	}
+	sigFrac := strings.TrimRight(fracPart, "0")
+	intTrimmed := strings.TrimRight(intPart, "0")
+	if intTrimmed == "" && sigFrac == "" {
+		// Value is zero (e.g. 0, -0, 0.0e-100).
+		return true
+	}
+	if expStr == "" {
+		return sigFrac == ""
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil {
+		return false
+	}
+	if exp >= 0 {
+		return exp >= int64(len(sigFrac))
+	}
+	if sigFrac != "" {
+		return false
+	}
+	trailingIntZeros := len(intPart) - len(intTrimmed)
+	// Compare without negating exp so math.MinInt64 cannot overflow.
+	return exp >= -int64(trailingIntZeros)
 }
 
 func validateReceipt(definition Definition, receipt Receipt) error {
@@ -504,18 +652,13 @@ func normalizeRuntime(runtime string) string {
 	return strings.ToLower(strings.TrimSpace(runtime))
 }
 
-func cloneParameters(parameters map[string]any) map[string]any {
-	if parameters == nil {
-		return nil
-	}
-	cloned := make(map[string]any, len(parameters))
-	for key, value := range parameters {
-		cloned[key] = cloneAny(value)
-	}
-	return cloned
+type cloneKey struct {
+	ptr    uintptr
+	typ    reflect.Type
+	length int
 }
 
-func cloneValue(value reflect.Value) reflect.Value {
+func cloneValue(value reflect.Value, seen map[cloneKey]reflect.Value) reflect.Value {
 	if !value.IsValid() {
 		return value
 	}
@@ -525,31 +668,66 @@ func cloneValue(value reflect.Value) reflect.Value {
 			return reflect.Zero(value.Type())
 		}
 		cloned := reflect.New(value.Type()).Elem()
-		cloned.Set(cloneValue(value.Elem()))
+		cloned.Set(cloneValue(value.Elem(), seen))
+		return cloned
+	case reflect.Pointer:
+		if value.IsNil() {
+			return reflect.Zero(value.Type())
+		}
+		key := cloneKey{ptr: value.Pointer(), typ: value.Type()}
+		if cached, ok := seen[key]; ok {
+			return cached
+		}
+		cloned := reflect.New(value.Type().Elem())
+		seen[key] = cloned
+		cloned.Elem().Set(cloneValue(value.Elem(), seen))
+		return cloned
+	case reflect.Struct:
+		cloned := reflect.New(value.Type()).Elem()
+		cloned.Set(value)
+		for i := 0; i < value.NumField(); i++ {
+			field := cloned.Field(i)
+			if field.CanSet() {
+				field.Set(cloneValue(value.Field(i), seen))
+			}
+		}
 		return cloned
 	case reflect.Map:
 		if value.IsNil() {
 			return reflect.Zero(value.Type())
 		}
+		key := cloneKey{ptr: value.Pointer(), typ: value.Type()}
+		if cached, ok := seen[key]; ok {
+			return cached
+		}
 		cloned := reflect.MakeMapWithSize(value.Type(), value.Len())
+		seen[key] = cloned
 		iter := value.MapRange()
 		for iter.Next() {
-			cloned.SetMapIndex(iter.Key(), cloneValue(iter.Value()))
+			cloned.SetMapIndex(cloneValue(iter.Key(), seen), cloneValue(iter.Value(), seen))
 		}
 		return cloned
 	case reflect.Slice:
 		if value.IsNil() {
 			return reflect.Zero(value.Type())
 		}
+		if value.Len() == 0 {
+			return reflect.MakeSlice(value.Type(), 0, 0)
+		}
+		key := cloneKey{ptr: value.Pointer(), typ: value.Type(), length: value.Len()}
+		if cached, ok := seen[key]; ok {
+			return cached
+		}
 		cloned := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+		seen[key] = cloned
 		for i := 0; i < value.Len(); i++ {
-			cloned.Index(i).Set(cloneValue(value.Index(i)))
+			cloned.Index(i).Set(cloneValue(value.Index(i), seen))
 		}
 		return cloned
 	case reflect.Array:
 		cloned := reflect.New(value.Type()).Elem()
 		for i := 0; i < value.Len(); i++ {
-			cloned.Index(i).Set(cloneValue(value.Index(i)))
+			cloned.Index(i).Set(cloneValue(value.Index(i), seen))
 		}
 		return cloned
 	default:
@@ -558,12 +736,16 @@ func cloneValue(value reflect.Value) reflect.Value {
 }
 
 func cloneReceipt(receipt Receipt) Receipt {
+	if receipt.Values == nil {
+		return Receipt{}
+	}
 	cloned := Receipt{Values: make(map[string]json.RawMessage, len(receipt.Values))}
 	for key, value := range receipt.Values {
-		cloned.Values[key] = append(json.RawMessage(nil), value...)
-	}
-	if receipt.Values == nil {
-		cloned.Values = nil
+		if value != nil {
+			cloned.Values[key] = append(json.RawMessage(nil), value...)
+		} else {
+			cloned.Values[key] = nil
+		}
 	}
 	return cloned
 }
@@ -572,13 +754,17 @@ func cloneVerdict(verdict Verdict) Verdict {
 	cloned := Verdict{
 		OK:      verdict.OK,
 		Message: verdict.Message,
-		Details: make(map[string]json.RawMessage, len(verdict.Details)),
-	}
-	for key, value := range verdict.Details {
-		cloned.Details[key] = append(json.RawMessage(nil), value...)
 	}
 	if verdict.Details == nil {
-		cloned.Details = nil
+		return cloned
+	}
+	cloned.Details = make(map[string]json.RawMessage, len(verdict.Details))
+	for key, value := range verdict.Details {
+		if value != nil {
+			cloned.Details[key] = append(json.RawMessage(nil), value...)
+		} else {
+			cloned.Details[key] = nil
+		}
 	}
 	return cloned
 }
@@ -598,7 +784,7 @@ func cloneAny(value any) any {
 	if value == nil {
 		return nil
 	}
-	return cloneValue(reflect.ValueOf(value)).Interface()
+	return cloneValue(reflect.ValueOf(value), make(map[cloneKey]reflect.Value)).Interface()
 }
 
 func isNil(value any) bool {
