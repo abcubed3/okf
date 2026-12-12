@@ -838,6 +838,7 @@ type AskKnowledgeBaseResult struct {
 	SeedConcept        string   `json:"seedConcept"`
 	ReferencedConcepts []string `json:"referencedConcepts"`
 	Attestations       []string `json:"attestations"`
+	Offline            bool     `json:"offline,omitempty"`
 }
 
 // handleAskKnowledgeBase performs grounded Q&A over the OKF knowledge graph.
@@ -891,5 +892,6 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 			SeedConcept:        res.SeedConcept,
 			ReferencedConcepts: refConcepts,
 			Attestations:       attestations,
+			Offline:            res.Offline,
 		}, nil
 }

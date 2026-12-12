@@ -1,8 +1,6 @@
 (function (global) {
   'use strict';
 
-  var OFFLINE_QA_SENTINEL = '(Set GEMINI_API_KEY or pass --api-key to enable full generative AI answer synthesis)';
-
   function hasOwn(obj, key) {
     return Boolean(obj) && Object.prototype.hasOwnProperty.call(obj, key);
   }
@@ -162,6 +160,10 @@
     };
   }
 
+  function isOfflineQAResult(res) {
+    return Boolean(res && res.offline);
+  }
+
   // Export testable pure helpers for Node smoke checks without DOM.
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -170,6 +172,7 @@
       resolveConceptId: resolveConceptId,
       deriveTrustTier: deriveTrustTier,
       normalizeConcept: normalizeConcept,
+      isOfflineQAResult: isOfflineQAResult,
     };
   }
   if (typeof document === 'undefined') {
@@ -905,7 +908,7 @@
     if (res.query) document.getElementById('qa-query-input').value = res.query;
 
     var answer = res.answer || '';
-    document.getElementById('qa-offline-banner').hidden = answer.indexOf(OFFLINE_QA_SENTINEL) === -1;
+    document.getElementById('qa-offline-banner').hidden = !isOfflineQAResult(res);
 
     var ansEl = document.getElementById('qa-answer-body');
     ansEl.innerHTML = md.render(answer, { idPrefix: 'qa-' });

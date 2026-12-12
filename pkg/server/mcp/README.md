@@ -24,7 +24,7 @@ Package `mcp` (`github.com/abcubed3/okf/pkg/server/mcp`) implements the Model Co
 - `[mcp.go:GetConceptArgs]` / `[mcp.go:GetConceptResult]` — Input (`ID`) and output (`ID`, `Path`, `Frontmatter`, `Body`, optional `TrustTier`, `ResolvedQuery`, `Citations`) structs for the `get_concept` MCP tool.
 - `[mcp.go:AssembleContextArgs]` / `[mcp.go:AssembleContextResult]` — Input (`ID`, `Depth`, `Direction`, `MaxChars`, `Format`) and output (`Context`, `TotalTokens`, `TotalCharacters`, `Nodes`) structs for the `assemble_context` MCP tool.
 - `[mcp.go:ExportAgentSkillArgs]` / `[mcp.go:ExportAgentSkillResult]` — Input (`Name`, `Description`, `Tag`, `Type`, `IncludeAttestations`) and output (`Name`, `SkillMarkdown`) structs for the `export_agent_skill` MCP tool.
-- `[mcp.go:AskKnowledgeBaseArgs]` / `[mcp.go:AskKnowledgeBaseResult]` — Input (`Query`, `SeedConcept`, `Depth`) and output (`Query`, `Answer`, `SeedConcept`, `ReferencedConcepts`, `Attestations`) structs for the `ask_knowledge_base` MCP tool.
+- `[mcp.go:AskKnowledgeBaseArgs]` / `[mcp.go:AskKnowledgeBaseResult]` — Input (`Query`, `SeedConcept`, `Depth`) and output (`Query`, `Answer`, `SeedConcept`, `ReferencedConcepts`, `Attestations`, optional `Offline`) structs for the `ask_knowledge_base` MCP tool.
 
 ## Invariants
 
