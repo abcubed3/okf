@@ -717,12 +717,16 @@ func (c *Concept) ResolvedQuery(bundleRoot string) string {
 	if c == nil {
 		return ""
 	}
+	if c.Frontmatter.Attestation != nil && strings.TrimSpace(c.Frontmatter.Attestation.Query) != "" {
+		return strings.TrimSpace(c.Frontmatter.Attestation.Query)
+	}
+	cType := strings.ToLower(strings.TrimSpace(c.Frontmatter.Type))
+	if cType != "attested computation" && cType != "attestation" {
+		return ""
+	}
 	if strings.TrimSpace(bundleRoot) != "" {
 		if q, err := c.ResolveComputation(bundleRoot); err == nil && q != "" {
 			return q
-		}
-		if c.Frontmatter.Attestation != nil && strings.TrimSpace(c.Frontmatter.Attestation.Query) != "" {
-			return strings.TrimSpace(c.Frontmatter.Attestation.Query)
 		}
 		return c.InlineComputation()
 	}

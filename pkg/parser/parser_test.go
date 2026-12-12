@@ -395,7 +395,6 @@ tags: [ecommerce, users]
 # Users Table
 Demographics information.`
 
-	
 	for b.Loop() {
 		r := strings.NewReader(input)
 		_, err := ParseConceptReader(r, "test.md", "test")
@@ -419,7 +418,6 @@ func BenchmarkParseBundle(b *testing.B) {
 		}
 	}
 
-	
 	for b.Loop() {
 		_, err := ParseBundle(context.Background(), dir)
 		if err != nil {
