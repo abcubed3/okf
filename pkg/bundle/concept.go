@@ -13,6 +13,11 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Special Concept Types
+const (
+	AttestedComputationType = "Attested Computation"
+)
+
 // Trust tier constants as defined in OKF Spec §5.3.
 const (
 	TrustTierUnverified       = "unverified"
@@ -489,6 +494,15 @@ func ParseOKFTimestamp(raw string) (time.Time, bool) {
 		return t, true
 	}
 	return time.Time{}, false
+}
+
+// Type returns the concept type string from frontmatter, or an empty string if absent.
+// Per OKF Spec §4 and §11, a non-empty type is required for all concept documents.
+func (c *Concept) Type() string {
+	if c == nil {
+		return ""
+	}
+	return c.Frontmatter.Type
 }
 
 // IsStale checks if the concept's StaleAfter timestamp is at or past the given reference time (now >= stale_after, OKF Spec §5.5).
