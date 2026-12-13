@@ -227,9 +227,25 @@ See [`./pkg/README.md`](./pkg/README.md) for the complete SDK guide (including `
 
 ## Common Integrations
 
-### MCP Server (Claude Desktop, Cursor, Antigravity)
+### MCP Server (Claude Code, Claude Desktop, Cursor, Antigravity)
 
-Expose search, bounded graph context assembly, skill export, and grounded Q&A to any MCP client:
+Configure both the official OKF Agent Skill and the `okf mcp` server in one command:
+
+```bash
+# Install skills and register MCP for Claude Code and Cursor in the current workspace
+okf agent setup --agent claude,cursor --bundle ./knowledge
+
+# Register a local bundle in Claude Desktop's OS config file
+okf agent setup --agent claude-desktop --bundle ./knowledge
+
+# Preview changes safely without modifying any files
+okf agent setup --agent auto --bundle ./knowledge --dry-run
+
+# Connect to a hosted OKF Hub bundle via the remote stdio bridge
+okf agent setup --agent claude --remote --bundle acme/core
+```
+
+Or configure any MCP client manually by adding `okf-knowledge` to its JSON config:
 
 ```json
 {
@@ -274,6 +290,7 @@ Run `okf <command> --help` for full flag details.
 | `okf harvest <source>`                              | Extract concepts from `db`, `openapi`, `proto`, `git`, or `web` (`--ai-enrich`)  |
 | `okf assemble <id>`                                 | Assemble related concepts via BFS within token/char budgets (`--max-tokens`, `--token-encoding`, `--max-chars`, `-o`/`--output`, `--copy`) |
 | `okf mcp`                                           | Start the Model Context Protocol server over `stdio` or `http`                   |
+| `okf agent setup`                                   | Install OKF Agent Skills and register `okf mcp` for supported AI coding agents   |
 | `okf skill <install\|export>`                       | Install the official OKF agent skill or compile a bundle into `SKILL.md`         |
 | `okf ask "<question>"`                              | Answer questions grounded in verified bundle concepts using Gemini               |
 | `okf doc [serve]`                                   | Compile a bundle into a static HTML portal or preview locally with live reload   |
