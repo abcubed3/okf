@@ -24,11 +24,19 @@ import (
 )
 
 var (
-	sharedMarkdown  = goldmark.New(goldmark.WithExtensions(extension.GFM, extension.Footnote))
-	okfVersionRegex = regexp.MustCompile(`^\d+\.\d+$`)
-	isoDateRegex    = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	footnoteRefRe   = regexp.MustCompile(`\[\^([^\s\]]+)\]`)
+	plainMarkdown    = goldmark.New()
+	footnoteMarkdown = goldmark.New(goldmark.WithExtensions(extension.Footnote))
+	okfVersionRegex  = regexp.MustCompile(`^\d+\.\d+$`)
+	isoDateRegex     = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	footnoteRefRe    = regexp.MustCompile(`\[\^([^\s\]]+)\]`)
 )
+
+func markdownForBody(body string) goldmark.Markdown {
+	if strings.Contains(body, "[^") {
+		return footnoteMarkdown
+	}
+	return plainMarkdown
+}
 
 // IssueSeverity indicates whether the finding is a hard error or a soft warning.
 type IssueSeverity string
@@ -215,55 +223,62 @@ func validateLogFileWithRoots(_ string, lg *bundle.Concept, b *bundle.Bundle, op
 		})
 	}
 
-	srcBytes := []byte(lg.Body)
-	doc := sharedMarkdown.Parser().Parse(text.NewReader(srcBytes))
-	var prevDate time.Time
-	prevHeading := ""
-	hasPrevDate := false
+	var targets []string
+	if lg.Body != "" {
+		srcBytes := []byte(lg.Body)
+		doc := markdownForBody(lg.Body).Parser().Parse(text.NewReader(srcBytes))
+		var prevDate time.Time
+		prevHeading := ""
+		hasPrevDate := false
 
-	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
+		_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+			if !entering {
+				return ast.WalkContinue, nil
+			}
+			if link, ok := n.(*ast.Link); ok {
+				targets = append(targets, string(link.Destination))
+				return ast.WalkContinue, nil
+			}
+			h, ok := n.(*ast.Heading)
+			if !ok || h.Level != 2 {
+				return ast.WalkContinue, nil
+			}
+			heading := strings.TrimSpace(extractPlainHeadingText(h, srcBytes))
+			if !isoDateRegex.MatchString(heading) {
+				issues = append(issues, Issue{
+					ConceptID: lg.ID,
+					Path:      lg.Path,
+					Severity:  SeverityWarning,
+					Message:   fmt.Sprintf("log.md date heading '## %s' should use ISO 8601 YYYY-MM-DD format", heading),
+				})
+				return ast.WalkContinue, nil
+			}
+			parsedDate, err := time.Parse("2006-01-02", heading)
+			if err != nil {
+				issues = append(issues, Issue{
+					ConceptID: lg.ID,
+					Path:      lg.Path,
+					Severity:  SeverityWarning,
+					Message:   fmt.Sprintf("log.md date heading '## %s' is not a valid calendar date", heading),
+				})
+				return ast.WalkContinue, nil
+			}
+			if hasPrevDate && parsedDate.After(prevDate) {
+				issues = append(issues, Issue{
+					ConceptID: lg.ID,
+					Path:      lg.Path,
+					Severity:  SeverityWarning,
+					Message:   fmt.Sprintf("log.md date heading '## %s' should be in reverse chronological order (appears after '## %s')", heading, prevHeading),
+				})
+			}
+			prevDate = parsedDate
+			prevHeading = heading
+			hasPrevDate = true
 			return ast.WalkContinue, nil
-		}
-		h, ok := n.(*ast.Heading)
-		if !ok || h.Level != 2 {
-			return ast.WalkContinue, nil
-		}
-		heading := strings.TrimSpace(extractPlainHeadingText(h, srcBytes))
-		if !isoDateRegex.MatchString(heading) {
-			issues = append(issues, Issue{
-				ConceptID: lg.ID,
-				Path:      lg.Path,
-				Severity:  SeverityWarning,
-				Message:   fmt.Sprintf("log.md date heading '## %s' should use ISO 8601 YYYY-MM-DD format", heading),
-			})
-			return ast.WalkSkipChildren, nil
-		}
-		parsedDate, err := time.Parse("2006-01-02", heading)
-		if err != nil {
-			issues = append(issues, Issue{
-				ConceptID: lg.ID,
-				Path:      lg.Path,
-				Severity:  SeverityWarning,
-				Message:   fmt.Sprintf("log.md date heading '## %s' is not a valid calendar date", heading),
-			})
-			return ast.WalkSkipChildren, nil
-		}
-		if hasPrevDate && parsedDate.After(prevDate) {
-			issues = append(issues, Issue{
-				ConceptID: lg.ID,
-				Path:      lg.Path,
-				Severity:  SeverityWarning,
-				Message:   fmt.Sprintf("log.md date heading '## %s' should be in reverse chronological order (appears after '## %s')", heading, prevHeading),
-			})
-		}
-		prevDate = parsedDate
-		prevHeading = heading
-		hasPrevDate = true
-		return ast.WalkSkipChildren, nil
-	})
+		})
+	}
 
-	issues = append(issues, validateLinksWithRoots(lg, b, opts, rcache, roots)...)
+	issues = append(issues, validateLinkTargetsWithRoots(lg, targets, b, opts, rcache, roots)...)
 	issues = append(issues, validateCitationsWithRoots(lg, b, opts, rcache, roots)...)
 	return issues
 }
@@ -751,10 +766,16 @@ func stripInlineCodeSpans(line string) string {
 
 // validateLinksWithRoots scans the concept body for broken internal markdown links using a robust Markdown AST parser.
 func validateLinksWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Options, rcache remoteCache, roots bundleRoots) []Issue {
-	var issues []Issue
-
 	// Extract links from AST, ignoring code blocks
 	targets := extractLinksFromAST(c.Body)
+	return validateLinkTargetsWithRoots(c, targets, b, opts, rcache, roots)
+}
+
+func validateLinkTargetsWithRoots(c *bundle.Concept, targets []string, b *bundle.Bundle, opts Options, rcache remoteCache, roots bundleRoots) []Issue {
+	if len(targets) == 0 {
+		return nil
+	}
+	var issues []Issue
 
 	for _, target := range targets {
 		// Ignore external links
@@ -823,9 +844,12 @@ func validateLinksWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Options, r
 // extractLinksFromAST parses the markdown body using Goldmark and walks the AST to find all link destinations.
 // Links inside inline code or fenced code blocks are automatically bypassed by the parser.
 func extractLinksFromAST(body string) []string {
+	if !strings.Contains(body, "[") {
+		return nil
+	}
 	var targets []string
 	reader := text.NewReader([]byte(body))
-	doc := sharedMarkdown.Parser().Parse(reader)
+	doc := markdownForBody(body).Parser().Parse(reader)
 
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
