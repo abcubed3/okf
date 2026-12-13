@@ -66,10 +66,16 @@ Pre-built binaries for macOS, Linux, and Windows are also available on [GitHub R
 
 ## Quickstart
 
-**1. Harvest existing schemas (or write Markdown files by hand):**
+**1. Initialize a starter bundle (or harvest existing schemas):**
 
 ```bash
-# Extract tables and relationships from Postgres into ./knowledge
+# Scaffold a conforming OKF v0.3 starter bundle in ./knowledge
+okf init ./knowledge
+
+# Or use a domain template with sync config and .gitignore
+okf init ./knowledge --template analytics --with-config --with-gitignore
+
+# Or extract tables and relationships from Postgres into ./knowledge
 okf harvest db \
   --driver postgres \
   --conn "postgresql://postgres:password@localhost:5432/app_db?sslmode=disable" \

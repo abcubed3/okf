@@ -1,0 +1,38 @@
+# OKF Configuration
+# This file configures connectors and sync targets for OKF.
+# Provide credentials via environment variables (for example, ${OKF_NOTION_TOKEN})
+# rather than committing secrets directly to version control.
+
+# --- Connectors ---
+# Uncomment and configure the external data sources used by `okf sync`.
+connectors:
+  # google_drive:
+  #   # The ID of the Google Drive folder containing the OKF bundle(s).
+  #   folder_id: "${OKF_GDRIVE_FOLDER_ID}"
+  #   # Optional: Explicit service account JSON file for authentication.
+  #   # If not provided, uses Application Default Credentials (ADC).
+  #   service_account: "${OKF_GDRIVE_SERVICE_ACCOUNT}"
+  #   # credentials_file: "credentials.json"
+  #   # token_file: "token.json"
+  #
+  # notion:
+  #   token: "${OKF_NOTION_TOKEN}"
+  #   parent_id: "${OKF_NOTION_PARENT_ID}"
+  #
+  # confluence:
+  #   domain: "${OKF_CONFLUENCE_DOMAIN}"
+  #   email: "${OKF_CONFLUENCE_EMAIL}"
+  #   token: "${OKF_CONFLUENCE_TOKEN}"
+  #   space_key: "${OKF_CONFLUENCE_SPACE_KEY}"
+  #
+  # jira:
+  #   domain: "${OKF_JIRA_DOMAIN}"
+  #   email: "${OKF_JIRA_EMAIL}"
+  #   token: "${OKF_JIRA_TOKEN}"
+  #   project_key: "${OKF_JIRA_PROJECT_KEY}"
+  #
+  # git:
+  #   repo: "${OKF_GIT_REPO}"
+  #   branch: "main"
+  #   path: "knowledge"
+  #   token: "${OKF_GIT_TOKEN}"
