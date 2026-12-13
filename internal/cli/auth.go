@@ -16,6 +16,33 @@ import (
 
 const authCallbackPort = 8989
 
+const authCallbackSuccessHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>OKF Auth Successful</title>
+</head>
+<body style="font-family: sans-serif; text-align: center; margin-top: 50px; background-color: #ffffff; color: #111111;">
+	<main>
+		<h1>Login Successful!</h1>
+		<p>You may safely close this window.</p>
+		<p id="close-fallback" role="status" style="color: #595959; font-size: 0.9em;"></p>
+	</main>
+	<script>
+		// Attempt to auto-close the window
+		window.close();
+		setTimeout(function() {
+			var fallback = document.getElementById('close-fallback');
+			if (fallback) {
+				fallback.textContent = '(If the window did not close automatically, please close it manually.)';
+			}
+		}, 500);
+	</script>
+</body>
+</html>
+`
+
 func generateOAuthState() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -53,24 +80,8 @@ func newAuthCallbackHandler(expectedState string, tokenChan chan<- string, errCh
 		}
 
 		// Success response with auto-close attempt
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`
-			<!DOCTYPE html>
-			<html>
-			<head><title>OKF Auth Successful</title></head>
-			<body style="font-family: sans-serif; text-align: center; margin-top: 50px;">
-				<h2>Login Successful!</h2>
-				<p>You may safely close this window.</p>
-				<script>
-					// Attempt to auto-close the window
-					window.close();
-					setTimeout(function() {
-						document.body.innerHTML += '<p style="color: gray; font-size: 0.9em;">(If the window did not close automatically, please close it manually.)</p>';
-					}, 500);
-				</script>
-			</body>
-			</html>
-		`))
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(authCallbackSuccessHTML))
 		select {
 		case tokenChan <- t:
 		default:

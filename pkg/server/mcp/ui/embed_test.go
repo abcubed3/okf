@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/abcubed3/okf/pkg/uitokens"
 )
 
 func TestRenderViewHTML_AllViewsAndConcurrent(t *testing.T) {
@@ -25,11 +27,18 @@ func TestRenderViewHTML_AllViewsAndConcurrent(t *testing.T) {
 				if !strings.Contains(html, `data-initial-view="`+view+`"`) {
 					t.Errorf("RenderViewHTML(%q) missing data-initial-view", view)
 				}
-				if strings.Contains(html, "{{APP_CSS}}") || strings.Contains(html, "{{A11Y_JS}}") || strings.Contains(html, "{{APP_JS}}") {
+				if strings.Contains(html, "{{APP_CSS}}") || strings.Contains(html, "{{A11Y_JS}}") || strings.Contains(html, "{{APP_JS}}") ||
+					strings.Contains(html, "{{TYPE_COLORS_JSON}}") || strings.Contains(html, "{{DEFAULT_TYPE_COLOR_JSON}}") {
 					t.Errorf("RenderViewHTML(%q) left unreplaced template placeholders", view)
 				}
 				if !strings.Contains(html, "OKFA11y") {
 					t.Errorf("RenderViewHTML(%q) missing embedded OKFA11y helper", view)
+				}
+				if !strings.Contains(html, "--accent-fg:") {
+					t.Errorf("RenderViewHTML(%q) missing shared uitokens CSS", view)
+				}
+				if !strings.Contains(html, uitokens.TypeColorsJSON()) {
+					t.Errorf("RenderViewHTML(%q) missing canonical uitokens TYPE_COLORS JSON", view)
 				}
 			}()
 		}
@@ -99,5 +108,46 @@ func TestUIJavaScriptUnitTests(t *testing.T) {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node --test ui_test.cjs failed: %v\n%s", err, string(out))
+	}
+}
+
+func TestFocusVisibleTokensAndNoOutlineSuppression(t *testing.T) {
+	html, err := RenderViewHTML("explorer")
+	if err != nil {
+		t.Fatalf("RenderViewHTML(explorer) error: %v", err)
+	}
+
+	for _, forbidden := range []string{"outline: none", "outline:none", "outline: 0", "outline:0"} {
+		if strings.Contains(html, forbidden) {
+			t.Errorf("rendered MCP UI HTML must not suppress focus outlines with %q", forbidden)
+		}
+	}
+
+	required := []string{
+		"--focus-ring-color:",
+		"--focus-ring-width:",
+		"--focus-ring-offset:",
+		"outline: var(--focus-ring-width) solid var(--focus-ring-color);",
+		"outline-offset: var(--focus-ring-offset);",
+		".ctrl-btn:focus-visible",
+		".ctrl-select:focus-visible",
+		".icon-btn:focus-visible",
+		".seg-btn:focus-visible",
+		".chip-btn:focus-visible",
+		".trust-badge button.link-inline:focus-visible",
+		".search-wrap input:focus-visible",
+		".filter-grid select:focus-visible",
+		".form-row input:focus-visible",
+		".form-row select:focus-visible",
+		".form-row textarea:focus-visible",
+		".param-row input:focus-visible",
+		".markdown-body a:focus-visible",
+		".segmented .seg-btn:focus-visible",
+		"outline-offset: -2px;",
+	}
+	for _, want := range required {
+		if !strings.Contains(html, want) {
+			t.Errorf("rendered MCP UI HTML missing expected focus-visible CSS %q", want)
+		}
 	}
 }

@@ -22,8 +22,10 @@ import (
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/parser"
 	"github.com/abcubed3/okf/pkg/skill"
+	"github.com/abcubed3/okf/pkg/telemetry"
 	"github.com/fsnotify/fsnotify"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"go.opentelemetry.io/otel/propagation"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -56,10 +58,17 @@ type Server struct {
 	watchDebounce time.Duration
 	// reloadHook is an optional test hook invoked inside reloadBundle before publishing the new snapshot.
 	reloadHook func()
+	// propagator extracts W3C TraceContext and Baggage on incoming HTTP and stdio requests.
+	propagator propagation.TextMapPropagator
 }
 
-// NewMCPServer parses the OKF bundle and initializes the MCP Server.
+// NewMCPServer parses the OKF bundle and initializes the MCP Server with no-op OpenTelemetry providers.
 func NewMCPServer(bundlePath string) (*Server, error) {
+	return NewMCPServerWithOptions(bundlePath, Options{})
+}
+
+// NewMCPServerWithOptions parses the OKF bundle and initializes the MCP Server with optional telemetry providers.
+func NewMCPServerWithOptions(bundlePath string, opts Options) (*Server, error) {
 	absPath, err := filepath.Abs(bundlePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve absolute path of bundle: %w", err)
@@ -88,10 +97,17 @@ func NewMCPServer(bundlePath string) (*Server, error) {
 		},
 	)
 
+	prop := opts.Propagator
+	if prop == nil {
+		prop = telemetry.NewPropagator()
+	}
+	sdkServer.AddReceivingMiddleware(newOTelReceivingMiddleware(opts.TracerProvider, opts.MeterProvider, prop))
+
 	s := &Server{
 		bundlePath:    absPath,
 		sdkServer:     sdkServer,
 		watchDebounce: defaultWatchDebounce,
+		propagator:    prop,
 	}
 	s.snapshot.Store(&bundleSnapshot{
 		bundle:      b,
@@ -297,6 +313,7 @@ func (s *Server) StartStdio(ctx context.Context) error {
 	if err := s.StartWatcher(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to start file watcher: %v\n", err)
 	}
+	ctx = withNetworkTransport(ctx, "pipe")
 	transport := &sdk.StdioTransport{}
 	return s.sdkServer.Run(ctx, transport)
 }
@@ -401,7 +418,7 @@ func (s *Server) httpHandler(loopbackOnly bool) http.Handler {
 
 		if r.Method == "OPTIONS" {
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, traceparent, tracestate, baggage")
 			w.WriteHeader(http.StatusOK)
 			return
 		}
@@ -420,21 +437,33 @@ func (s *Server) httpHandler(loopbackOnly bool) http.Handler {
 			}
 		}
 
-		handler.ServeHTTP(w, r)
+		// 4. Extract W3C TraceContext and Baggage headers into request context
+		reqCtx := r.Context()
+		if s.propagator != nil {
+			reqCtx = s.propagator.Extract(reqCtx, propagation.HeaderCarrier(r.Header))
+		}
+		reqCtx = withNetworkTransport(reqCtx, "tcp")
+
+		handler.ServeHTTP(w, r.WithContext(reqCtx))
 	})
 }
 
 // StartHTTP starts the server using HTTP transport (HTTP/streaming endpoint).
 func (s *Server) StartHTTP(addr string) error {
+	return s.StartHTTPContext(context.Background(), addr)
+}
+
+// StartHTTPContext starts the HTTP transport server and shuts it down gracefully when ctx is canceled.
+func (s *Server) StartHTTPContext(ctx context.Context, addr string) error {
 	loopbackOnly, err := ValidateHTTPBind(addr, s.Token)
 	if err != nil {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	if err := s.StartWatcher(ctx); err != nil {
+	if err := s.StartWatcher(watchCtx); err != nil {
 		fmt.Fprintf(os.Stderr, "Warning: Failed to start file watcher: %v\n", err)
 	}
 
@@ -445,7 +474,20 @@ func (s *Server) StartHTTP(addr string) error {
 		IdleTimeout:       120 * time.Second,
 	}
 
-	return server.ListenAndServe()
+	if ctx.Done() != nil {
+		go func() {
+			<-ctx.Done()
+			shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutdownCancel()
+			_ = server.Shutdown(shutdownCtx)
+		}()
+	}
+
+	err = server.ListenAndServe()
+	if err == http.ErrServerClosed && ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 // StartWatcher sets up fsnotify to monitor bundle updates in the background.
@@ -802,20 +844,20 @@ func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest,
 	rawContent := formatRawConcept(c)
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: rawContent,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: rawContent,
 			},
-		}, GetConceptResult{
-			ID:            c.ID,
-			Path:          c.Path,
-			Frontmatter:   c.Frontmatter,
-			Body:          c.Body,
-			TrustTier:     c.TrustTier(),
-			ResolvedQuery: c.ResolvedQuery(snap.bundle.Path),
-			Citations:     c.Citations,
-		}, nil
+		},
+	}, GetConceptResult{
+		ID:            c.ID,
+		Path:          c.Path,
+		Frontmatter:   c.Frontmatter,
+		Body:          c.Body,
+		TrustTier:     c.TrustTier(),
+		ResolvedQuery: c.ResolvedQuery(snap.bundle.Path),
+		Citations:     c.Citations,
+	}, nil
 }
 
 // AssembleContextArgs represents the parameters configuring relationship graph context building.
@@ -883,17 +925,17 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 	}
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: res.Context,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: res.Context,
 			},
-		}, AssembleContextResult{
-			Context:         res.Context,
-			TotalTokens:     res.TotalTokens,
-			TotalCharacters: res.TotalCharacters,
-			Nodes:           nodes,
-		}, nil
+		},
+	}, AssembleContextResult{
+		Context:         res.Context,
+		TotalTokens:     res.TotalTokens,
+		TotalCharacters: res.TotalCharacters,
+		Nodes:           nodes,
+	}, nil
 }
 
 // ExportAgentSkillArgs defines parameters for exporting an agent skill.
@@ -1019,17 +1061,17 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 	}
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: res.Answer,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: res.Answer,
 			},
-		}, AskKnowledgeBaseResult{
-			Query:              res.Query,
-			Answer:             res.Answer,
-			SeedConcept:        res.SeedConcept,
-			ReferencedConcepts: refConcepts,
-			Attestations:       attestations,
-			Offline:            res.Offline,
-		}, nil
+		},
+	}, AskKnowledgeBaseResult{
+		Query:              res.Query,
+		Answer:             res.Answer,
+		SeedConcept:        res.SeedConcept,
+		ReferencedConcepts: refConcepts,
+		Attestations:       attestations,
+		Offline:            res.Offline,
+	}, nil
 }

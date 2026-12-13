@@ -113,6 +113,52 @@ func (p *PostgresProvider) GetColumns(ctx context.Context, tableName string) ([]
 	return columns, nil
 }
 
+// GetAllColumns queries PostgreSQL column schemas and comments for all tables in the configured schema.
+func (p *PostgresProvider) GetAllColumns(ctx context.Context) (map[string][]ColumnMetadata, error) {
+	query := `
+		SELECT 
+			cols.table_name,
+			cols.column_name,
+			cols.data_type,
+			cols.is_nullable,
+			COALESCE(cols.column_default, '') as column_default,
+			COALESCE(pg_catalog.col_description(pgc.oid, cols.ordinal_position), '') as description
+		FROM 
+			information_schema.columns cols
+		JOIN 
+			pg_catalog.pg_class pgc ON pgc.relname = cols.table_name
+		JOIN 
+			pg_catalog.pg_namespace pgn ON pgn.oid = pgc.relnamespace AND pgn.nspname = cols.table_schema
+		WHERE 
+			cols.table_schema = $1
+		ORDER BY 
+			cols.table_name, cols.ordinal_position;
+	`
+
+	rows, err := p.DB.QueryContext(ctx, query, p.Schema)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query columns for schema %q: %w", p.Schema, err)
+	}
+	defer rows.Close()
+
+	columnsByTable := make(map[string][]ColumnMetadata)
+	for rows.Next() {
+		var tableName string
+		var col ColumnMetadata
+		var isNullableStr string
+		if err := rows.Scan(&tableName, &col.Name, &col.DataType, &isNullableStr, &col.DefaultVal, &col.Description); err != nil {
+			return nil, fmt.Errorf("failed to scan column row: %w", err)
+		}
+		col.IsNullable = (isNullableStr == "YES")
+		columnsByTable[tableName] = append(columnsByTable[tableName], col)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("column row iteration error: %w", err)
+	}
+
+	return columnsByTable, nil
+}
+
 // GetForeignKeys queries foreign key relationships in the configured schema.
 func (p *PostgresProvider) GetForeignKeys(ctx context.Context) ([]ForeignKeyMetadata, error) {
 	query := `

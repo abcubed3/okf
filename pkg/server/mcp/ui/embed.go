@@ -3,9 +3,12 @@ package ui
 
 import (
 	"embed"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/abcubed3/okf/pkg/uitokens"
 )
 
 //go:embed index.html app.css a11y.js bridge.js markdown.js graph.js app.js
@@ -71,8 +74,15 @@ func buildAllViews() (map[string]string, error) {
 		return nil, fmt.Errorf("read embedded app.js: %w", err)
 	}
 
+	defaultTypeColorJSON, err := json.Marshal(uitokens.DefaultTypeColor)
+	if err != nil {
+		return nil, fmt.Errorf("marshal default type color: %w", err)
+	}
+
 	tmpl := string(tmplBytes)
-	safeCSS := neutralizeClosingTag(string(cssBytes), "style")
+	safeCSS := neutralizeClosingTag(uitokens.CSS()+"\n"+string(cssBytes), "style")
+	safeTypeColors := neutralizeClosingTag(uitokens.TypeColorsJSON(), "script")
+	safeDefaultTypeColor := neutralizeClosingTag(string(defaultTypeColorJSON), "script")
 	safeA11y := neutralizeClosingTag(string(a11yBytes), "script")
 	safeBridge := neutralizeClosingTag(string(bridgeBytes), "script")
 	safeMarkdown := neutralizeClosingTag(string(markdownBytes), "script")
@@ -85,6 +95,8 @@ func buildAllViews() (map[string]string, error) {
 			"{{INITIAL_VIEW}}", view,
 			"{{APP_CSS}}", safeCSS,
 			"{{A11Y_JS}}", safeA11y,
+			"{{TYPE_COLORS_JSON}}", safeTypeColors,
+			"{{DEFAULT_TYPE_COLOR_JSON}}", safeDefaultTypeColor,
 			"{{BRIDGE_JS}}", safeBridge,
 			"{{MARKDOWN_JS}}", safeMarkdown,
 			"{{GRAPH_JS}}", safeGraph,

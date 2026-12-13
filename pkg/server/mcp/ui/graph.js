@@ -3,22 +3,24 @@
 
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
-  var TYPE_COLORS = {
-    'dataset': '#8b5cf6',
-    'bigquery dataset': '#8b5cf6',
-    'table': '#3b82f6',
-    'bigquery table': '#3b82f6',
-    'spanner table': '#3b82f6',
-    'postgres table': '#3b82f6',
-    'metric': '#10b981',
-    'reference': '#10b981',
-    'playbook': '#f59e0b',
-    'attested computation': '#ec4899',
-    'attestation': '#ec4899',
+  var TYPE_COLORS = (global && global.__OKF_TYPE_COLORS__) || {
+    'dataset': '#6d28d9',
+    'bigquery dataset': '#6d28d9',
+    'table': '#1d4ed8',
+    'bigquery table': '#1d4ed8',
+    'spanner table': '#1d4ed8',
+    'postgres table': '#1d4ed8',
+    'metric': '#047857',
+    'reference': '#047857',
+    'playbook': '#b45309',
+    'attested computation': '#be185d',
+    'attestation': '#be185d',
   };
 
+  var DEFAULT_TYPE_COLOR = (global && global.__OKF_DEFAULT_TYPE_COLOR__) || '#475569';
+
   function typeColor(type) {
-    if (!type) return '#94a3b8';
+    if (!type) return DEFAULT_TYPE_COLOR;
     var lower = String(type).trim().toLowerCase();
     if (Object.prototype.hasOwnProperty.call(TYPE_COLORS, lower)) {
       return TYPE_COLORS[lower];
@@ -31,7 +33,7 @@
         return TYPE_COLORS[key];
       }
     }
-    return '#94a3b8';
+    return DEFAULT_TYPE_COLOR;
   }
 
   function svgEl(tag, attrs) {

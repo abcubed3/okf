@@ -35,39 +35,21 @@ const HTMLTemplate = `<!DOCTYPE html>
         /* ── Reset & Box Model ──────────────────────────────────── */
         * { box-sizing: border-box; margin: 0; padding: 0; }
 
-        /* ── Design Tokens ──────────────────────────────────────── */
+        /* ── Design Tokens (shared from pkg/uitokens) ───────────── */
+        {{.TokensCSS}}
+
         :root {
-            --bg:        #f8fafc;
-            --surface:   #ffffff;
-            --border:    #e2e8f0;
-            --text:      #0f172a;
-            --muted:     #64748b;
-            --accent:    #2563eb;
-            --accent-bg: #eff6ff;
-            --code-bg:   #f1f5f9;
-            --shadow:    0 1px 3px rgba(0,0,0,0.08);
-            --radius:    6px;
             --sidebar-w: 260px;
 
-            /* Type colors — matches viz.html palette */
-            --c-dataset:   #8b5cf6;
-            --c-table:     #3b82f6;
-            --c-metric:    #10b981;
-            --c-reference: #10b981;
-            --c-playbook:  #f59e0b;
-            --c-default:   #94a3b8;
+            --focus-ring-color:  var(--accent);
+            --focus-ring-width:  2px;
+            --focus-ring-offset: 2px;
         }
 
         html.dark {
-            --bg:        #0f172a;
-            --surface:   #1e293b;
-            --border:    #334155;
-            --text:      #f1f5f9;
-            --muted:     #94a3b8;
-            --accent:    #60a5fa;
-            --accent-bg: #1e3a5f;
-            --code-bg:   #0f172a;
-            --shadow:    0 1px 3px rgba(0,0,0,0.4);
+            --focus-ring-color:  var(--accent);
+            --focus-ring-width:  2px;
+            --focus-ring-offset: 2px;
         }
 
         /* ── Base ───────────────────────────────────────────────── */
@@ -80,6 +62,20 @@ const HTMLTemplate = `<!DOCTYPE html>
             flex-direction: column;
             height: 100vh;
             overflow: hidden;
+        }
+
+        select.ctrl-select:focus-visible,
+        button.ctrl-btn:focus-visible,
+        button.icon-btn:focus-visible,
+        input#search:focus-visible,
+        select#filter-type:focus-visible,
+        .nav-item:focus-visible,
+        button.log-btn:focus-visible,
+        button.close-log:focus-visible,
+        #detail-backlinks a:focus-visible,
+        .markdown-body pre:focus-visible {
+            outline: var(--focus-ring-width) solid var(--focus-ring-color);
+            outline-offset: var(--focus-ring-offset);
         }
 
         /* ── Header ─────────────────────────────────────────────── */
@@ -96,8 +92,8 @@ const HTMLTemplate = `<!DOCTYPE html>
         }
 
         .logo-badge {
-            background: linear-gradient(135deg, var(--accent), var(--c-dataset));
-            color: #fff;
+            background: linear-gradient(135deg, var(--c-table), var(--c-dataset));
+            color: var(--c-chip-fg);
             font-weight: 700;
             font-size: 11px;
             letter-spacing: 0.06em;
@@ -143,9 +139,14 @@ const HTMLTemplate = `<!DOCTYPE html>
             transition: border-color 0.15s, background 0.15s;
         }
 
-        select.ctrl-select:hover, button.ctrl-btn:hover,
-        select.ctrl-select:focus, button.ctrl-btn:focus {
-            outline: none;
+        select.ctrl-select:hover,
+        button.ctrl-btn:hover {
+            border-color: var(--accent);
+            background: var(--accent-bg);
+        }
+
+        select.ctrl-select:focus,
+        button.ctrl-btn:focus {
             border-color: var(--accent);
             background: var(--accent-bg);
         }
@@ -167,6 +168,14 @@ const HTMLTemplate = `<!DOCTYPE html>
             background: var(--accent-bg);
             color: var(--accent);
             border-color: var(--accent);
+        }
+
+        button.icon-btn.menu-btn {
+            display: none;
+        }
+
+        .sidebar-backdrop {
+            display: none;
         }
 
         /* ── App Shell ──────────────────────────────────────────── */
@@ -220,7 +229,6 @@ const HTMLTemplate = `<!DOCTYPE html>
         }
 
         input#search:focus {
-            outline: none;
             border-color: var(--accent);
         }
 
@@ -239,7 +247,6 @@ const HTMLTemplate = `<!DOCTYPE html>
         }
 
         select#filter-type:focus {
-            outline: none;
             border-color: var(--accent);
         }
 
@@ -293,7 +300,6 @@ const HTMLTemplate = `<!DOCTYPE html>
         .nav-item:hover { background: var(--bg); color: var(--text); }
 
         .nav-item:focus-visible {
-            outline: 2px solid var(--accent);
             outline-offset: -2px;
         }
 
@@ -312,8 +318,9 @@ const HTMLTemplate = `<!DOCTYPE html>
 
         .nav-tag {
             font-size: 10px;
-            background: var(--border);
-            color: var(--muted);
+            background: var(--neutral-bg);
+            color: var(--neutral);
+            border: 1px solid var(--neutral-border);
             border-radius: 10px;
             padding: 1px 5px;
             flex-shrink: 0;
@@ -457,7 +464,7 @@ const HTMLTemplate = `<!DOCTYPE html>
             border-radius: 10px;
             font-size: 11px;
             font-weight: 600;
-            color: #fff;
+            color: var(--c-chip-fg);
             background: var(--c-default);
             text-transform: uppercase;
             letter-spacing: 0.5px;
@@ -549,11 +556,6 @@ const HTMLTemplate = `<!DOCTYPE html>
             font-size: 12px;
             border: 1px solid var(--border);
             margin: 8px 0;
-        }
-
-        .markdown-body pre:focus-visible {
-            outline: 2px solid var(--accent);
-            outline-offset: 2px;
         }
 
         .markdown-body pre code { background: transparent; border: none; padding: 0; }
@@ -674,18 +676,6 @@ const HTMLTemplate = `<!DOCTYPE html>
             text-transform: capitalize;
         }
 
-        .trust-badge.status-stable     { background: rgba(16,185,129,0.15); color: #059669; border: 1px solid rgba(16,185,129,0.3); }
-        .trust-badge.status-draft      { background: rgba(245,158,11,0.15); color: #d97706; border: 1px solid rgba(245,158,11,0.3); }
-        .trust-badge.status-deprecated { background: rgba(239,68,68,0.15); color: #dc2626; border: 1px solid rgba(239,68,68,0.3); }
-
-        .trust-badge.tier-human-reviewed, .trust-badge.tier-human       { background: rgba(37,99,235,0.15); color: #2563eb; border: 1px solid rgba(37,99,235,0.3); }
-        .trust-badge.tier-machine-confirmed, .trust-badge.tier-automated { background: rgba(100,116,139,0.15); color: #475569; border: 1px solid rgba(100,116,139,0.3); }
-        .trust-badge.tier-certified   { background: rgba(139,92,246,0.15); color: #7c3aed; border: 1px solid rgba(139,92,246,0.3); }
-        .trust-badge.tier-unverified  { background: rgba(148,163,184,0.1); color: #94a3b8; border: 1px solid rgba(148,163,184,0.2); }
-
-        .trust-badge.freshness-ok     { background: rgba(16,185,129,0.1); color: #10b981; }
-        .trust-badge.freshness-stale  { background: rgba(239,68,68,0.15); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); }
-
         .attestation-card {
             background: var(--code-bg);
             border: 1px dashed var(--accent);
@@ -717,9 +707,95 @@ const HTMLTemplate = `<!DOCTYPE html>
         }
 
         @media (max-width: 680px) {
-            aside { display: none; }
-            #graph { flex: 1 1 50%; }
-            #detail { flex: 0 0 50%; }
+            body {
+                height: auto;
+                min-height: 100vh;
+                overflow-y: auto;
+                overflow-x: hidden;
+            }
+
+            header {
+                flex-wrap: wrap;
+                padding: 8px 10px;
+                gap: 6px;
+            }
+
+            .bundle-name {
+                flex: 1;
+                min-width: 0;
+                max-width: none;
+            }
+
+            .header-spacer {
+                display: none;
+            }
+
+            .header-controls {
+                flex-wrap: wrap;
+                width: 100%;
+                gap: 6px;
+            }
+
+            button.icon-btn.menu-btn {
+                display: flex;
+            }
+
+            .app {
+                overflow: visible;
+            }
+
+            aside#sidebar {
+                position: fixed;
+                top: 0;
+                left: 0;
+                bottom: 0;
+                width: min(280px, 85vw);
+                max-width: 100vw;
+                z-index: 30;
+                transform: translateX(-100%);
+                visibility: hidden;
+                transition: transform 0.2s ease, visibility 0s linear 0.2s;
+                box-shadow: 2px 0 12px rgba(0, 0, 0, 0.2);
+            }
+
+            aside#sidebar.sidebar-open {
+                transform: translateX(0);
+                visibility: visible;
+                transition: transform 0.2s ease, visibility 0s linear 0s;
+            }
+
+            .sidebar-backdrop {
+                display: block;
+                position: fixed;
+                inset: 0;
+                background: rgba(15, 23, 42, 0.45);
+                z-index: 20;
+            }
+
+            .sidebar-backdrop[hidden] {
+                display: none;
+            }
+
+            .main {
+                flex-direction: column;
+                overflow: visible;
+            }
+
+            #graph {
+                flex: none;
+                width: 100%;
+                height: 42vh;
+                min-height: 240px;
+                border-right: none;
+                border-bottom: 1px solid var(--border);
+            }
+
+            #detail {
+                flex: none;
+                min-width: 0;
+                width: 100%;
+                overflow-y: visible;
+            }
         }
     </style>
 </head>
@@ -727,6 +803,14 @@ const HTMLTemplate = `<!DOCTYPE html>
 
 <!-- ── Header ─────────────────────────────────────────────────── -->
 <header>
+    <button id="menu-btn" type="button" class="icon-btn menu-btn" aria-controls="sidebar" aria-expanded="false" aria-label="Toggle navigation" title="Toggle navigation">
+        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+        </svg>
+    </button>
     <div class="logo-badge">OKF</div>
     <strong class="bundle-name" id="bundle-name"></strong>
     <div class="header-spacer"></div>
@@ -757,8 +841,10 @@ const HTMLTemplate = `<!DOCTYPE html>
 <!-- ── App ────────────────────────────────────────────────────── -->
 <div class="app">
 
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
     <!-- ── Sidebar ────────────────────────────────────────────── -->
-    <aside>
+    <aside id="sidebar" aria-label="Concept navigation">
         <div class="sidebar-top">
             <div class="search-wrap">
                 <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" width="13" height="13"
@@ -1015,27 +1101,25 @@ function sanitizeHtml(dirty) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   Type → color mapping (matches viz.html)
+   Type → color mapping (injected from pkg/uitokens)
 ═══════════════════════════════════════════════════════════════ */
-const TYPE_COLORS = {
-    'dataset':          '#8b5cf6',
-    'bigquery dataset': '#8b5cf6',
-    'table':            '#3b82f6',
-    'bigquery table':   '#3b82f6',
-    'spanner table':    '#3b82f6',
-    'postgres table':   '#3b82f6',
-    'metric':           '#10b981',
-    'reference':        '#10b981',
-    'playbook':         '#f59e0b',
-};
+const TYPE_COLORS = {{.TypeColorsJSON}};
+const DEFAULT_TYPE_COLOR = {{.DefaultTypeColor}};
 
 function typeColor(type) {
-    if (!type) return '#94a3b8';
-    const lower = type.toLowerCase();
-    for (const key in TYPE_COLORS) {
-        if (lower.includes(key)) return TYPE_COLORS[key];
+    if (!type) return DEFAULT_TYPE_COLOR;
+    const lower = String(type).trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(TYPE_COLORS, lower)) {
+        return TYPE_COLORS[lower];
     }
-    return '#94a3b8';
+    for (const key in TYPE_COLORS) {
+        if (!Object.prototype.hasOwnProperty.call(TYPE_COLORS, key)) continue;
+        const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp('(?:^|\\W)' + escapedKey + '(?:$|\\W)').test(lower)) {
+            return TYPE_COLORS[key];
+        }
+    }
+    return DEFAULT_TYPE_COLOR;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -1344,6 +1428,9 @@ function renderNav() {
                         cy.animate({ center: { eles: node }, zoom: Math.max(cy.zoom(), 1.2) }, { duration: 300 });
                         highlightNode(c.id);
                     }
+                }
+                if (mobileMediaQuery.matches) {
+                    setSidebarOpen(false);
                 }
             });
 
@@ -1711,7 +1798,12 @@ function showLog() {
     document.getElementById('detail').scrollTop = 0;
 }
 
-document.getElementById('log-btn').addEventListener('click', showLog);
+document.getElementById('log-btn').addEventListener('click', function() {
+    showLog();
+    if (mobileMediaQuery.matches) {
+        setSidebarOpen(false);
+    }
+});
 
 document.getElementById('close-log').addEventListener('click', function() {
     document.getElementById('log-overlay').style.display = 'none';
@@ -1746,6 +1838,56 @@ document.getElementById('theme-btn').addEventListener('click', function() {
 /* ═══════════════════════════════════════════════════════════════
    Event wiring
 ═══════════════════════════════════════════════════════════════ */
+var mobileMediaQuery = window.matchMedia('(max-width: 680px)');
+var menuBtn          = document.getElementById('menu-btn');
+var sidebarEl        = document.getElementById('sidebar');
+var sidebarBackdrop  = document.getElementById('sidebar-backdrop');
+var sidebarOpen      = false;
+
+function setSidebarOpen(isOpen, options) {
+    var opts = options || {};
+    sidebarOpen = Boolean(isOpen) && mobileMediaQuery.matches;
+    sidebarEl.classList.toggle('sidebar-open', sidebarOpen);
+    menuBtn.setAttribute('aria-expanded', sidebarOpen ? 'true' : 'false');
+    sidebarBackdrop.hidden = !sidebarOpen;
+
+    if (sidebarOpen) {
+        var searchInput = document.getElementById('search');
+        if (searchInput) searchInput.focus();
+    } else if (opts.returnFocus && menuBtn) {
+        menuBtn.focus();
+    }
+}
+
+menuBtn.addEventListener('click', function() {
+    setSidebarOpen(!sidebarOpen);
+});
+
+sidebarBackdrop.addEventListener('click', function() {
+    setSidebarOpen(false, { returnFocus: true });
+});
+
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && sidebarOpen) {
+        setSidebarOpen(false, { returnFocus: true });
+    }
+});
+
+function handleViewportChange(e) {
+    if (!e.matches && sidebarOpen) {
+        setSidebarOpen(false);
+    }
+    if (cy) {
+        cy.resize();
+    }
+}
+
+if (mobileMediaQuery.addEventListener) {
+    mobileMediaQuery.addEventListener('change', handleViewportChange);
+} else if (mobileMediaQuery.addListener) {
+    mobileMediaQuery.addListener(handleViewportChange);
+}
+
 document.getElementById('search').addEventListener('input', function(e) {
     searchQuery = e.target.value;
     renderNav();

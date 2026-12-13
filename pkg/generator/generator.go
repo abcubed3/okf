@@ -17,6 +17,7 @@ import (
 	"github.com/abcubed3/okf/pkg/export"
 	"github.com/abcubed3/okf/pkg/internal/links"
 	"github.com/abcubed3/okf/pkg/parser"
+	"github.com/abcubed3/okf/pkg/uitokens"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -122,9 +123,12 @@ type BundleJSONData struct {
 
 // templateData is the Go struct passed to the HTML template.
 type templateData struct {
-	Title      string
-	BundleJSON template.JS
-	JSONLD     template.HTML
+	Title            string
+	BundleJSON       template.JS
+	JSONLD           template.HTML
+	TokensCSS        template.CSS
+	TypeColorsJSON   template.JS
+	DefaultTypeColor template.JS
 }
 
 // Generate compiles the OKF bundle into an interactive static web application.
@@ -318,10 +322,18 @@ func Generate(bundlePath, outputPath string) error {
 		return fmt.Errorf("failed to generate JSON-LD: %w", err)
 	}
 
+	defaultTypeColorJSON, err := json.Marshal(uitokens.DefaultTypeColor)
+	if err != nil {
+		return fmt.Errorf("failed to serialize default type color: %w", err)
+	}
+
 	tmplData := templateData{
-		Title:      title,
-		BundleJSON: template.JS(bundleJSONBytes),
-		JSONLD:     template.HTML("<!-- Schema.org JSON-LD Graph Bridge -->\n<script type=\"application/ld+json\">\n" + jsonLdStr + "\n</script>"),
+		Title:            title,
+		BundleJSON:       template.JS(bundleJSONBytes),
+		JSONLD:           template.HTML("<!-- Schema.org JSON-LD Graph Bridge -->\n<script type=\"application/ld+json\">\n" + jsonLdStr + "\n</script>"),
+		TokensCSS:        template.CSS(uitokens.CSS()),
+		TypeColorsJSON:   template.JS(uitokens.TypeColorsJSON()),
+		DefaultTypeColor: template.JS(defaultTypeColorJSON),
 	}
 
 	if err := tmpl.Execute(f, tmplData); err != nil {
