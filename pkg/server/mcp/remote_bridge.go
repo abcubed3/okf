@@ -318,8 +318,8 @@ func (b *remoteBridge) writeSSEResponses(r io.Reader) error {
 			}
 			continue
 		}
-		if strings.HasPrefix(line, "data:") {
-			dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		if after, ok := strings.CutPrefix(line, "data:"); ok {
+			dataLines = append(dataLines, strings.TrimSpace(after))
 		}
 	}
 	if err := scanner.Err(); err != nil {

@@ -215,7 +215,7 @@ func TestJiraOptInCreateAndSearchJQL(t *testing.T) {
 				return jsonResponse(200, `{"fields":{"updated":"2026-11-14T10:00:00Z"}}`), nil
 			case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/search/jql":
 				usedSearchJQL = true
-				var body map[string]interface{}
+				var body map[string]any
 				_ = json.NewDecoder(r.Body).Decode(&body)
 				return jsonResponse(200, `{"issues":[],"nextPageToken":""}`), nil
 			default:
@@ -303,7 +303,7 @@ func TestConfluencePull500PagesInlinePropsAndShortCircuit(t *testing.T) {
 	// - 248 is modified remotely (local rev 1, remote version 2)
 	// Indices 249..498 are unrelated pages with empty metadata.properties: {}
 	// Index 499 is a newly adopted untracked page with inline okf_concept_id
-	for i := 0; i < 249; i++ {
+	for i := range 249 {
 		conceptID := fmt.Sprintf("concepts/tracked-%d", i)
 		pageID := fmt.Sprintf("page-%d", i)
 		sm.SetExternalID(conceptID, "confluence", pageID)
@@ -344,59 +344,59 @@ func TestConfluencePull500PagesInlinePropsAndShortCircuit(t *testing.T) {
 			}
 		}
 
-		results := make([]map[string]interface{}, 0, pageSize)
+		results := make([]map[string]any, 0, pageSize)
 		start := batch * pageSize
 		for i := start; i < start+pageSize; i++ {
 			pageID := fmt.Sprintf("page-%d", i)
 			ver := 1
 			storage := unchangedHTML
-			props := map[string]interface{}{}
+			props := map[string]any{}
 
 			switch {
 			case i < 248:
 				// Unchanged tracked page
-				props["okf_concept_id"] = map[string]interface{}{
-					"value": map[string]interface{}{"concept_id": fmt.Sprintf("concepts/tracked-%d", i)},
+				props["okf_concept_id"] = map[string]any{
+					"value": map[string]any{"concept_id": fmt.Sprintf("concepts/tracked-%d", i)},
 				}
 			case i == 248:
 				// Modified tracked page
 				ver = 2
 				storage = modifiedHTML
-				props["okf_concept_id"] = map[string]interface{}{
-					"value": map[string]interface{}{"concept_id": "concepts/tracked-248"},
+				props["okf_concept_id"] = map[string]any{
+					"value": map[string]any{"concept_id": "concepts/tracked-248"},
 				}
 			case i == 499:
 				// Newly adopted untracked page with inline okf_concept_id
 				storage = adoptedHTML
-				props["okf_concept_id"] = map[string]interface{}{
-					"value": map[string]interface{}{"concept_id": "concepts/adopted-499"},
+				props["okf_concept_id"] = map[string]any{
+					"value": map[string]any{"concept_id": "concepts/adopted-499"},
 				}
 			default:
 				// Unrelated page with empty metadata.properties
 			}
 
-			results = append(results, map[string]interface{}{
+			results = append(results, map[string]any{
 				"id":      pageID,
 				"type":    "page",
 				"title":   fmt.Sprintf("Page %d", i),
-				"version": map[string]interface{}{"number": ver},
-				"body": map[string]interface{}{
-					"storage": map[string]interface{}{
+				"version": map[string]any{"number": ver},
+				"body": map[string]any{
+					"storage": map[string]any{
 						"value":          storage,
 						"representation": "storage",
 					},
 				},
-				"metadata": map[string]interface{}{
+				"metadata": map[string]any{
 					"properties": props,
 				},
 			})
 		}
 
-		links := map[string]interface{}{}
+		links := map[string]any{}
 		if batch+1 < numBatches {
 			links["next"] = fmt.Sprintf("/rest/api/content/search?cursor=batch-%d&limit=%d", batch+1, pageSize)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"results": results,
 			"_links":  links,
 		})
@@ -473,7 +473,7 @@ func TestJiraPull500IssuesInlinePropsAndShortCircuit(t *testing.T) {
 	// - 248 is modified remotely
 	// Indices 249..498 are unrelated issues with empty properties: {}
 	// Index 499 is a newly adopted untracked issue with inline okf_concept_id
-	for i := 0; i < 249; i++ {
+	for i := range 249 {
 		conceptID := fmt.Sprintf("concepts/tracked-%d", i)
 		issueKey := fmt.Sprintf("ENG-%d", i+1)
 		sm.SetExternalID(conceptID, "jira", issueKey)
@@ -523,31 +523,31 @@ func TestJiraPull500IssuesInlinePropsAndShortCircuit(t *testing.T) {
 			}
 		}
 
-		issues := make([]map[string]interface{}, 0, pageSize)
+		issues := make([]map[string]any, 0, pageSize)
 		start := batch * pageSize
 		for i := start; i < start+pageSize; i++ {
 			issueKey := fmt.Sprintf("ENG-%d", i+1)
 			updated := unchangedUpdatedWire
 			desc := unchangedADF
-			props := map[string]interface{}{}
+			props := map[string]any{}
 
 			switch {
 			case i < 248:
-				props["okf_concept_id"] = map[string]interface{}{"concept_id": fmt.Sprintf("concepts/tracked-%d", i)}
+				props["okf_concept_id"] = map[string]any{"concept_id": fmt.Sprintf("concepts/tracked-%d", i)}
 			case i == 248:
 				updated = modifiedUpdatedWire
 				desc = modifiedADF
-				props["okf_concept_id"] = map[string]interface{}{"concept_id": "concepts/tracked-248"}
+				props["okf_concept_id"] = map[string]any{"concept_id": "concepts/tracked-248"}
 			case i == 499:
 				desc = adoptedADF
-				props["okf_concept_id"] = map[string]interface{}{"concept_id": "concepts/adopted-499"}
+				props["okf_concept_id"] = map[string]any{"concept_id": "concepts/adopted-499"}
 			default:
 				// Unrelated issue with empty properties
 			}
 
-			issues = append(issues, map[string]interface{}{
+			issues = append(issues, map[string]any{
 				"key": issueKey,
-				"fields": map[string]interface{}{
+				"fields": map[string]any{
 					"summary":     fmt.Sprintf("Issue %d", i+1),
 					"updated":     updated,
 					"description": desc,
@@ -560,7 +560,7 @@ func TestJiraPull500IssuesInlinePropsAndShortCircuit(t *testing.T) {
 		if batch+1 < numBatches {
 			nextToken = fmt.Sprintf("token-%d", batch+1)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"issues":        issues,
 			"nextPageToken": nextToken,
 		})
@@ -629,25 +629,25 @@ func TestConfluencePullFallbackWithoutInlineProps(t *testing.T) {
 		switch {
 		case r.URL.Path == "/wiki/rest/api/content/search":
 			// Deliberately omit metadata.properties to simulate older servers or minimal mocks
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"results": []map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
 					{
 						"id":      "page-tracked",
 						"type":    "page",
-						"version": map[string]interface{}{"number": 1},
-						"body":    map[string]interface{}{"storage": map[string]interface{}{"value": adoptedHTML}},
+						"version": map[string]any{"number": 1},
+						"body":    map[string]any{"storage": map[string]any{"value": adoptedHTML}},
 					},
 					{
 						"id":      "page-fallback",
 						"type":    "page",
-						"version": map[string]interface{}{"number": 3},
-						"body":    map[string]interface{}{"storage": map[string]interface{}{"value": adoptedHTML}},
+						"version": map[string]any{"number": 3},
+						"body":    map[string]any{"storage": map[string]any{"value": adoptedHTML}},
 					},
 				},
 			})
 		case r.URL.Path == "/wiki/rest/api/content/page-fallback/property/okf_concept_id":
 			propReqs.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]any{
 				"key":   "okf_concept_id",
 				"value": "concepts/fallback-adopted",
 			})
@@ -702,11 +702,11 @@ func TestJiraPullFallbackWithoutInlineProps(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/search/jql":
 			// Deliberately omit properties field to trigger fallback
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"issues": []map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issues": []map[string]any{
 					{
 						"key": "ENG-1",
-						"fields": map[string]interface{}{
+						"fields": map[string]any{
 							"summary":     "Tracked",
 							"updated":     revWire,
 							"description": adoptedADF,
@@ -714,7 +714,7 @@ func TestJiraPullFallbackWithoutInlineProps(t *testing.T) {
 					},
 					{
 						"key": "ENG-2",
-						"fields": map[string]interface{}{
+						"fields": map[string]any{
 							"summary":     "Fallback",
 							"updated":     revWire,
 							"description": adoptedADF,
@@ -724,9 +724,9 @@ func TestJiraPullFallbackWithoutInlineProps(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/issue/ENG-2/properties/okf_concept_id":
 			propReqs.Add(1)
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]any{
 				"key":   "okf_concept_id",
-				"value": map[string]interface{}{"concept_id": "concepts/jira-fallback"},
+				"value": map[string]any{"concept_id": "concepts/jira-fallback"},
 			})
 		default:
 			http.NotFound(w, r)
@@ -771,7 +771,7 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 	t.Run("Confluence", func(t *testing.T) {
 		t.Parallel()
 		sm := NewStateManager(t.TempDir())
-		for i := 0; i < totalItems; i++ {
+		for i := range totalItems {
 			sm.SetExternalID(fmt.Sprintf("concepts/c-%d", i), "confluence", fmt.Sprintf("p-%d", i))
 			sm.SetRemoteRevision(fmt.Sprintf("concepts/c-%d", i), "confluence", "1")
 		}
@@ -784,24 +784,24 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 			if cur := r.URL.Query().Get("cursor"); cur != "" {
 				batch, _ = strconv.Atoi(strings.TrimPrefix(cur, "b-"))
 			}
-			results := make([]map[string]interface{}, 0, pageSize)
+			results := make([]map[string]any, 0, pageSize)
 			for i := batch * pageSize; i < (batch+1)*pageSize; i++ {
-				results = append(results, map[string]interface{}{
+				results = append(results, map[string]any{
 					"id":      fmt.Sprintf("p-%d", i),
 					"type":    "page",
-					"version": map[string]interface{}{"number": 1},
-					"metadata": map[string]interface{}{
-						"properties": map[string]interface{}{
-							"okf_concept_id": map[string]interface{}{"value": fmt.Sprintf("concepts/c-%d", i)},
+					"version": map[string]any{"number": 1},
+					"metadata": map[string]any{
+						"properties": map[string]any{
+							"okf_concept_id": map[string]any{"value": fmt.Sprintf("concepts/c-%d", i)},
 						},
 					},
 				})
 			}
-			links := map[string]interface{}{}
+			links := map[string]any{}
 			if batch+1 < numBatches {
 				links["next"] = fmt.Sprintf("/rest/api/content/search?cursor=b-%d&limit=%d", batch+1, pageSize)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]any{
 				"results": results,
 				"_links":  links,
 			})
@@ -844,7 +844,7 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 			rev     = "2026-11-14T10:00:00Z"
 		)
 		sm := NewStateManager(t.TempDir())
-		for i := 0; i < totalItems; i++ {
+		for i := range totalItems {
 			sm.SetExternalID(fmt.Sprintf("concepts/j-%d", i), "jira", fmt.Sprintf("ENG-%d", i+1))
 			sm.SetRemoteRevision(fmt.Sprintf("concepts/j-%d", i), "jira", rev)
 		}
@@ -861,16 +861,16 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 			if reqBody.NextPageToken != "" {
 				batch, _ = strconv.Atoi(strings.TrimPrefix(reqBody.NextPageToken, "t-"))
 			}
-			issues := make([]map[string]interface{}, 0, pageSize)
+			issues := make([]map[string]any, 0, pageSize)
 			for i := batch * pageSize; i < (batch+1)*pageSize; i++ {
-				issues = append(issues, map[string]interface{}{
+				issues = append(issues, map[string]any{
 					"key": fmt.Sprintf("ENG-%d", i+1),
-					"fields": map[string]interface{}{
+					"fields": map[string]any{
 						"summary": fmt.Sprintf("Issue %d", i+1),
 						"updated": revWire,
 					},
-					"properties": map[string]interface{}{
-						"okf_concept_id": map[string]interface{}{"concept_id": fmt.Sprintf("concepts/j-%d", i)},
+					"properties": map[string]any{
+						"okf_concept_id": map[string]any{"concept_id": fmt.Sprintf("concepts/j-%d", i)},
 					},
 				})
 			}
@@ -878,7 +878,7 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 			if batch+1 < numBatches {
 				nextToken = fmt.Sprintf("t-%d", batch+1)
 			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			_ = json.NewEncoder(w).Encode(map[string]any{
 				"issues":        issues,
 				"nextPageToken": nextToken,
 			})

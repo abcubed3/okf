@@ -671,7 +671,7 @@ func extractFootnoteLabels(body string) []string {
 	var labels []string
 
 	var codeBlocks mdscan.CodeBlockTracker
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		if codeBlocks.IsCodeLine(line) {
 			continue
 		}

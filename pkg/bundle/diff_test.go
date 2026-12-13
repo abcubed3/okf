@@ -17,7 +17,7 @@ func TestDiff(t *testing.T) {
 			Title: "Users Table",
 			Desc:  "Stores user accounts",
 			Tags:  []string{"auth", "profile"},
-			Extra: map[string]interface{}{"schema": "public"},
+			Extra: map[string]any{"schema": "public"},
 		},
 		Body: "Raw content A",
 	}
@@ -42,7 +42,7 @@ func TestDiff(t *testing.T) {
 			Title: "Users Table",
 			Desc:  "Stores active user accounts",         // drifted description
 			Tags:  []string{"auth", "profile", "active"}, // drifted tags
-			Extra: map[string]interface{}{"schema": "public"},
+			Extra: map[string]any{"schema": "public"},
 		},
 		Body: "Raw content B", // drifted body
 	}

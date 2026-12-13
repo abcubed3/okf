@@ -287,7 +287,7 @@ func TestAskBundle_MaxCharsUsesAssemblerDefaultAndOverride(t *testing.T) {
 func createSupersededChain(conceptCount int) *bundle.Bundle {
 	b := bundle.NewBundle("/test")
 	b.OKFVersion = "0.3"
-	for i := 0; i < conceptCount; i++ {
+	for i := range conceptCount {
 		id := fmt.Sprintf("metrics/node-%02d", i)
 		concept := &bundle.Concept{
 			ID:   id,
@@ -387,7 +387,7 @@ func TestAskBundle_UsesPrebuiltGraph(t *testing.T) {
 
 func createLargeSyntheticBundle(conceptCount int) *bundle.Bundle {
 	b := bundle.NewBundle("/bench")
-	for i := 0; i < conceptCount; i++ {
+	for i := range conceptCount {
 		id := fmt.Sprintf("domain/concept-%03d", i)
 		next1 := fmt.Sprintf("concept-%03d.md", (i+1)%conceptCount)
 		next2 := fmt.Sprintf("concept-%03d.md", (i+7)%conceptCount)

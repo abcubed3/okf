@@ -113,7 +113,7 @@ func (gh *GitHarvester) Harvest(ctx context.Context) ([]*bundle.Concept, error) 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
 	// 2. Generate Git Repository Concept
-	repoExtra := map[string]interface{}{
+	repoExtra := map[string]any{
 		"branch":             branchName,
 		"remotes":            remoteURLs,
 		"total_commits":      totalCommits,
@@ -161,7 +161,7 @@ func (gh *GitHarvester) Harvest(ctx context.Context) ([]*bundle.Concept, error) 
 			parentHashes = append(parentHashes, p.String())
 		}
 
-		commitExtra := map[string]interface{}{
+		commitExtra := map[string]any{
 			"hash":         c.Hash.String(),
 			"author_name":  c.Author.Name,
 			"author_email": c.Author.Email,
@@ -218,11 +218,8 @@ func (gh *GitHarvester) Harvest(ctx context.Context) ([]*bundle.Concept, error) 
 
 			if len(fileChanges) > 0 {
 				// Cap files listed to 30 to avoid blowing up context budget
-				limit := 30
-				if len(fileChanges) < limit {
-					limit = len(fileChanges)
-				}
-				for i := 0; i < limit; i++ {
+				limit := min(len(fileChanges), 30)
+				for i := range limit {
 					commitBodyBuilder.WriteString(fileChanges[i])
 					commitBodyBuilder.WriteString("\n")
 				}
@@ -255,7 +252,7 @@ func (gh *GitHarvester) Harvest(ctx context.Context) ([]*bundle.Concept, error) 
 	for _, stats := range contributors {
 		slug := slugifyEmail(stats.Email)
 
-		contribExtra := map[string]interface{}{
+		contribExtra := map[string]any{
 			"commits":      stats.Commits,
 			"first_commit": stats.FirstCommit.Format(time.RFC3339),
 			"last_commit":  stats.LastCommit.Format(time.RFC3339),

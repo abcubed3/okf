@@ -145,7 +145,7 @@ type jiraSearchJQLRequest struct {
 type jiraSearchJQLIssue struct {
 	Key        string                    `json:"key,omitempty"`
 	Fields     *models.IssueFieldsScheme `json:"fields,omitempty"`
-	Properties map[string]interface{}    `json:"properties,omitempty"`
+	Properties map[string]any            `json:"properties,omitempty"`
 }
 
 type jiraSearchJQLResponse struct {
@@ -284,11 +284,11 @@ func formatJiraDateTime(dt *models.DateTimeScheme) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
-func extractJiraConceptID(val interface{}) string {
+func extractJiraConceptID(val any) string {
 	switch v := val.(type) {
 	case string:
 		return strings.TrimSpace(v)
-	case map[string]interface{}:
+	case map[string]any:
 		if s, ok := v["concept_id"].(string); ok {
 			return strings.TrimSpace(s)
 		}
@@ -326,10 +326,7 @@ func buildJiraADF(concept *bundle.Concept) (*models.CommentNodeScheme, error) {
 	bodyText := strings.TrimSpace(concept.Body)
 
 	// Enforce Jira's ~32 KB description cap on body text while preserving okf-frontmatter.
-	budget := jiraMaxDescriptionBytes - len(fmText) - 512
-	if budget < 0 {
-		budget = 0
-	}
+	budget := max(jiraMaxDescriptionBytes-len(fmText)-512, 0)
 	if len(bodyText) > budget {
 		const notice = "\n\n[truncated to fit Jira 32 KB limit]"
 		if budget > len(notice) {
@@ -345,7 +342,7 @@ func buildJiraADF(concept *bundle.Concept) (*models.CommentNodeScheme, error) {
 		Content: []*models.CommentNodeScheme{
 			{
 				Type:  "codeBlock",
-				Attrs: map[string]interface{}{"language": "yaml"},
+				Attrs: map[string]any{"language": "yaml"},
 				Content: []*models.CommentNodeScheme{
 					{Type: "text", Text: fmText},
 				},
