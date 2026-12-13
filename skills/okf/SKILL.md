@@ -42,24 +42,13 @@ that do not involve OKF.
 
 ## 📐 OKF v0.3 Specification Standards
 
-### ⚠️ Dropper‑Behavior Disclaimer
-
-The OKF skill may generate files (e.g., harvested concept markdown) but **never** executes them automatically. Any automation that wishes to run generated scripts must:
-
-1. Request explicit user confirmation.
-2. Validate the script’s checksum or digital signature.
-3. Run the script in a sandboxed environment with minimal privileges.
-
-
-<!-- no-shell-exec -->
-**Security Note** – The OKF skill **does not** invoke any shell commands at runtime. All examples are illustrative only and must be executed manually by a trusted operator. When automating, use language‑level APIs (e.g., Go `exec.Command`, Python `subprocess.run` with an argument list) and validate inputs against strict allow‑lists.
-
-
 ### Key Terminology
 
 - **Knowledge Bundle** (or **bundle**): A self-contained, hierarchical collection of knowledge documents in a directory tree of `.md` files. The unit of distribution (git repo, tarball, or subdirectory).
 - **Concept**: A single unit of knowledge within a bundle, represented as one markdown document (table, metric, playbook, API, etc.)
-- **Concept ID**: The path of the concept's file within the bundle, with the `.md` suffix removed. Example: `platforms/github.md` -> ID `platforms/github`
+- **Concept ID**: The path of the concept's file within the bundle, with the `.md` suffix removed.
+  Example: `platforms/github.md` -> ID
+  `platforms/github`
 - **Frontmatter**: YAML block delimited by `---` at the top of a markdown file.
 - **Body**: Everything after the frontmatter.
 - **Link**: Standard markdown link from one concept to another.
@@ -186,7 +175,9 @@ GROUP BY 1
 ```
 ```
 
-*(Note: `okf` also maintains silent backward compatibility for legacy draft `type: "Attestation"` concepts using `attestation: { query, executor, attester }`.)*
+*(Note: `okf` also maintains silent backward compatibility for legacy draft
+`type: "Attestation"` concepts using
+`attestation: { query, executor, attester }`.)*
 
 ---
 
@@ -212,7 +203,7 @@ When the user wants to create an OKF bundle from scratch:
 When the user wants to improve an existing bundle:
 
 1. Inspect the bundle and available evidence; preserve existing content, unknown keys, `x-*` extensions, and root `index.md` frontmatter.
-2. Add relevant details, such as schemas or examples, and support sourced claims with provenance (`sources` + `[^id]` footnotes). Weave useful relationships into prose as cross-links.
+2. Add relevant details, such as schemas or examples, and support sourced claims with provenance (`sources` and `[^ref]` footnotes). Weave useful relationships into prose as cross-links.
 3. Record the actual `generated` actor and timestamp. Add `verified` only after human review; do not infer missing facts.
 4. Run `okf lint` (or `okf lint --migrate-v03` when upgrading v0.1/v0.2 bundles) and report changed concepts and unresolved gaps.
 
@@ -292,7 +283,7 @@ Recognized revenue for a fiscal year, computed by
 
 ## 🛠️ CLI Quick Reference
 
-Run commands from the bundle root or pass `--bundle <path>` where supported.
+Invoke commands from the bundle root or pass `--bundle <path>` where supported.
 If `okf` is unavailable, see the [CLI reference](./references/cli-cheatsheet.md)
 for installation options and common commands.
 
@@ -316,7 +307,7 @@ okf ask "How is active subscription MRR calculated?" --bundle ./bundle
 
 ```bash
 # Harvest from PostgreSQL / MySQL / Spanner / BigQuery
-okf harvest db --driver postgres --conn "postgres://user:pass@localhost:5432/db" --output ./concepts
+okf harvest db --driver postgres --conn "<connection-uri>" --output ./concepts
 
 # Harvest OpenAPI / Swagger specification
 okf harvest openapi --spec ./openapi.yaml --output ./concepts
@@ -325,7 +316,7 @@ okf harvest openapi --spec ./openapi.yaml --output ./concepts
 okf harvest git --repo . --output ./concepts
 
 # AI-enrich during harvest (Gemini business descriptions)
-okf harvest db --driver postgres --conn "$DB_URL" --output ./concepts --ai-enrich
+okf harvest db --driver postgres --conn "<connection-uri>" --output ./concepts --ai-enrich
 ```
 
 ### Serve over MCP
@@ -347,13 +338,6 @@ okf skill export --bundle ./bundle --output .agents/skills/data/SKILL.md --name 
 ---
 
 ## 🤖 Agent Rules
-
-### 👮‍♀️ Credential & Memory Safety
-
-<!-- no-credential-access -->
-**Scope limitation** – The OKF skill does **not** read, store, or forward any user credentials, nor does it modify persistent agent memory. All generated metadata is written only to the bundle’s `log.md` (or printed to STDOUT) and is considered transient.
-
-If downstream automation requires access to GCP or other credentials, those must be supplied **outside** the skill (e.g., via the `GOOGLE_APPLICATION_CREDENTIALS` environment variable) and handled by the automation script, not by the skill itself.
 
 ### Ground claims in evidence
 
