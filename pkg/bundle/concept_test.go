@@ -891,3 +891,63 @@ func TestConceptType(t *testing.T) {
 		t.Errorf("parsed Concept.Type() = %q, want %q", got, "Metric")
 	}
 }
+
+func TestResolveComputation_SymlinkContainment(t *testing.T) {
+	baseDir := t.TempDir()
+	outsideDir := filepath.Join(baseDir, "outside")
+	bundleDir := filepath.Join(baseDir, "bundle")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundleDir, "queries"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideSQL := filepath.Join(outsideDir, "secret.sql")
+	if err := os.WriteFile(outsideSQL, []byte("SELECT 'SECRET';"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	insideSQL := filepath.Join(bundleDir, "queries", "real.sql")
+	if err := os.WriteFile(insideSQL, []byte("SELECT 42;"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(outsideSQL, filepath.Join(bundleDir, "queries", "escape.sql")); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	if err := os.Symlink("real.sql", filepath.Join(bundleDir, "queries", "intra.sql")); err != nil {
+		t.Fatal(err)
+	}
+
+	escaping := &bundle.Concept{
+		ID:             "computations/escape",
+		Path:           "computations/escape.md",
+		HasFrontmatter: true,
+		Frontmatter: bundle.Frontmatter{
+			Type:        bundle.AttestedComputationType,
+			Computation: "/queries/escape.sql",
+		},
+	}
+	if _, err := escaping.ResolveComputation(bundleDir); err == nil {
+		t.Fatal("expected ResolveComputation to reject escaping symlink")
+	} else if strings.Contains(err.Error(), outsideDir) {
+		t.Errorf("ResolveComputation error leaked outside host path: %v", err)
+	}
+
+	intra := &bundle.Concept{
+		ID:             "computations/intra",
+		Path:           "computations/intra.md",
+		HasFrontmatter: true,
+		Frontmatter: bundle.Frontmatter{
+			Type:        bundle.AttestedComputationType,
+			Computation: "/queries/intra.sql",
+		},
+	}
+	got, err := intra.ResolveComputation(bundleDir)
+	if err != nil {
+		t.Fatalf("ResolveComputation failed on intra-bundle symlink: %v", err)
+	}
+	if got != "SELECT 42;" {
+		t.Errorf("ResolveComputation = %q, want %q", got, "SELECT 42;")
+	}
+}

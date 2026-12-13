@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/internal/links"
 )
 
@@ -99,27 +99,11 @@ func RunRemoteBridge(ctx context.Context, cfg RemoteBridgeConfig) error {
 }
 
 func validateRemoteHostURL(rawHost, bundleID string) (string, error) {
-	rawHost = strings.TrimSpace(rawHost)
-	if rawHost == "" {
-		return "", fmt.Errorf("remote host URL cannot be empty")
+	u, err := hubclient.ValidateHubHostURL(rawHost)
+	if err != nil {
+		return "", err
 	}
-	u, err := url.Parse(rawHost)
-	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("invalid remote host URL %q", rawHost)
-	}
-	hostName := u.Hostname()
-	isLoopback := hostName == "localhost" || hostName == "127.0.0.1" || hostName == "::1"
-	if !isLoopback && u.Scheme != "https" {
-		return "", fmt.Errorf("remote host %q must use https:// (http:// is only allowed for loopback hosts)", rawHost)
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("unsupported URL scheme %q in host %q", u.Scheme, rawHost)
-	}
-
 	base := strings.TrimRight(u.String(), "/")
-	if ip := net.ParseIP(hostName); ip != nil && !ip.IsLoopback() && u.Scheme != "https" {
-		return "", fmt.Errorf("remote host %q must use https://", rawHost)
-	}
 	return fmt.Sprintf("%s/mcp/http?bundle=%s", base, url.QueryEscape(bundleID)), nil
 }
 
@@ -228,8 +212,8 @@ func (b *remoteBridge) doPost(ctx context.Context, payload []byte, writeOutput b
 		return resp.StatusCode, nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return resp.StatusCode, fmt.Errorf("remote MCP HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		body := hubclient.ReadErrorBody(resp.Body)
+		return resp.StatusCode, fmt.Errorf("remote MCP HTTP %d: %s", resp.StatusCode, body)
 	}
 
 	if !writeOutput {
@@ -242,7 +226,7 @@ func (b *remoteBridge) doPost(ctx context.Context, payload []byte, writeOutput b
 		return resp.StatusCode, b.writeSSEResponses(resp.Body)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, bridgeMaxMessageBytes))
+	body, err := hubclient.ReadBounded(resp.Body, bridgeMaxMessageBytes)
 	if err != nil {
 		return resp.StatusCode, err
 	}

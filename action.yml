@@ -45,9 +45,9 @@ runs:
         echo "Installing OKFgo CLI (${VERSION})..."
         
         if [ "$VERSION" = "latest" ] || [ -z "$VERSION" ]; then
-          curl -sSfL https://raw.githubusercontent.com/abcubed3/okf/main/install.sh | sh
+          sh "${{ github.action_path }}/install.sh"
         else
-          curl -sSfL https://raw.githubusercontent.com/abcubed3/okf/main/install.sh | sh -s -- "$VERSION"
+          sh "${{ github.action_path }}/install.sh" "$VERSION"
         fi
 
         # Locate installed okfgo binary and export to GITHUB_PATH

@@ -11,6 +11,7 @@ import (
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/config"
+	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/parser"
 	"github.com/abcubed3/okf/pkg/validator"
 )
@@ -18,14 +19,14 @@ import (
 // RunLint executes the linting check on a specified target bundle path.
 func RunLint(args []string) error {
 	bundlePath := "."
-	host := "http://localhost:8080"
+	host := ""
 	apiKey := ""
 	strict := false
 	migrateV03 := false
 	dryRun := false
 
 	fs := flag.NewFlagSet("lint", flag.ContinueOnError)
-	fs.StringVar(&host, "host", host, "OKF Hub host URL for remote resolution")
+	fs.StringVar(&host, "host", "", "OKF Hub host URL for remote resolution (overrides OKF_HUB_HOST and ~/.okf/config.json)")
 	fs.StringVar(&apiKey, "api-key", "", "OKF Hub API Key for remote resolution")
 	fs.BoolVar(&strict, "strict", false, "Treat validation warnings as errors")
 	fs.BoolVar(&migrateV03, "migrate-v03", false, "Migrate bundle in-place to OKF v0.3 conformance before linting")
@@ -34,6 +35,10 @@ func RunLint(args []string) error {
 		return err
 	}
 
+	host = config.GetHost(host)
+	if _, err := hubclient.ValidateHubHostURL(host); err != nil {
+		return err
+	}
 	apiKey = config.GetAPIKey(apiKey)
 
 	if fs.NArg() > 0 {

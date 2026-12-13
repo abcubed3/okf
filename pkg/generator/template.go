@@ -98,7 +98,8 @@ const HTMLTemplate = `<!DOCTYPE html>
         .nav-item:focus-visible,
         button.log-btn:focus-visible,
         button.close-log:focus-visible,
-        #detail-backlinks a:focus-visible {
+        #detail-backlinks a:focus-visible,
+        .markdown-body pre:focus-visible {
             outline: var(--focus-ring-width) solid var(--focus-ring-color);
             outline-offset: var(--focus-ring-offset);
         }
@@ -299,16 +300,25 @@ const HTMLTemplate = `<!DOCTYPE html>
             display: flex;
             align-items: center;
             gap: 6px;
+            width: 100%;
             padding: 4px 6px;
+            background: none;
+            border: none;
             border-radius: var(--radius);
             cursor: pointer;
             color: var(--muted);
+            font: inherit;
             font-size: 13px;
+            text-align: left;
             transition: background 0.1s, color 0.1s;
             user-select: none;
         }
 
         .nav-item:hover { background: var(--bg); color: var(--text); }
+
+        .nav-item:focus-visible {
+            outline-offset: -2px;
+        }
 
         .nav-item.active {
             background: var(--accent-bg);
@@ -780,7 +790,7 @@ const HTMLTemplate = `<!DOCTYPE html>
                 <option value="">All types</option>
             </select>
         </div>
-        <nav id="nav-tree"></nav>
+        <nav id="nav-tree" aria-label="Concepts"></nav>
         <div class="sidebar-footer">
             <button class="log-btn" id="log-btn">
                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24"
@@ -796,7 +806,7 @@ const HTMLTemplate = `<!DOCTYPE html>
     <div class="main">
 
         <!-- Graph canvas -->
-        <div id="graph">
+        <div id="graph" role="region" aria-label="Concept relationship graph">
             <div class="graph-hint" id="graph-hint">Click a node to view details</div>
         </div>
 
@@ -1324,9 +1334,13 @@ function renderNav() {
 
         sorted.forEach(function(c) {
             var li   = document.createElement('li');
-            var item = document.createElement('div');
+            var item = document.createElement('button');
+            item.type = 'button';
             item.className = 'nav-item' + (c.id === activeId ? ' active' : '');
             item.dataset.id = c.id;
+            if (c.id === activeId) {
+                item.setAttribute('aria-current', 'page');
+            }
 
             var label = document.createElement('span');
             label.className = 'nav-item-label';
@@ -1362,6 +1376,15 @@ function renderNav() {
 /* ═══════════════════════════════════════════════════════════════
    Detail panel — concept renderer
 ═══════════════════════════════════════════════════════════════ */
+function makeCodeBlocksFocusable(container) {
+    if (!container) return;
+    container.querySelectorAll('pre').forEach(function(pre) {
+        pre.setAttribute('tabindex', '0');
+        pre.setAttribute('role', 'region');
+        pre.setAttribute('aria-label', 'Code block');
+    });
+}
+
 async function loadDetail(id) {
     activeId = id;
     var meta = concepts[id];
@@ -1528,6 +1551,7 @@ async function loadDetail(id) {
         fallbackPre.textContent = concept.body || '';
         bodyEl.appendChild(fallbackPre);
     }
+    makeCodeBlocksFocusable(bodyEl);
 
     // Rewrite internal markdown links to in-app navigation
     bodyEl.querySelectorAll('a[href]').forEach(function(a) {
@@ -1634,7 +1658,13 @@ async function loadDetail(id) {
 
     // Update nav active state
     document.querySelectorAll('.nav-item').forEach(function(el) {
-        el.classList.toggle('active', el.dataset.id === id);
+        var isActive = el.dataset.id === id;
+        el.classList.toggle('active', isActive);
+        if (isActive) {
+            el.setAttribute('aria-current', 'page');
+        } else {
+            el.removeAttribute('aria-current');
+        }
     });
 
     // Update hash without triggering hashchange re-render
@@ -1695,6 +1725,7 @@ function showLog() {
         emptyP.textContent = 'No update log available in this bundle.';
         logBody.appendChild(emptyP);
     }
+    makeCodeBlocksFocusable(logBody);
     document.getElementById('detail').scrollTop = 0;
 }
 

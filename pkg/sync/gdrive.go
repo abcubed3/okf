@@ -2,10 +2,14 @@ package sync
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -256,41 +260,108 @@ func (c *GoogleDriveConnector) Pull(ctx context.Context) ([]*bundle.Concept, err
 	return pulled, nil
 }
 
+const defaultGDriveCallbackAddr = "127.0.0.1:8080"
+
+func generateOAuthState() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("failed to generate OAuth state: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func newGDriveCallbackHandler(expectedState string, codeCh chan<- string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		gotState := r.URL.Query().Get("state")
+		if gotState == "" || expectedState == "" || subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) != 1 {
+			http.Error(w, "Invalid or missing state parameter", http.StatusForbidden)
+			return
+		}
+
+		code := r.URL.Query().Get("code")
+		if code != "" {
+			fmt.Fprintf(w, "Authentication successful! You can close this window and return to the okf CLI.")
+			select {
+			case codeCh <- code:
+			default:
+			}
+		} else {
+			http.Error(w, "Authentication failed! No code provided.", http.StatusBadRequest)
+			select {
+			case codeCh <- "":
+			default:
+			}
+		}
+	})
+	return mux
+}
+
 // getTokenFromWeb requests a token from the web using a local OAuth2 callback server.
 // Returns the token or an error — never calls log.Fatal.
 func getTokenFromWeb(config *oauth2.Config) (*oauth2.Token, error) {
 	config.RedirectURL = "http://localhost:8080/"
-	authURL := config.AuthCodeURL("state-token", oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "select_account"))
+	return getTokenFromWebOnAddr(config, defaultGDriveCallbackAddr, nil)
+}
+
+func getTokenFromWebOnAddr(config *oauth2.Config, listenAddr string, onReady func(addr net.Addr, authURL string)) (*oauth2.Token, error) {
+	state, err := generateOAuthState()
+	if err != nil {
+		return nil, err
+	}
+	verifier := oauth2.GenerateVerifier()
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return nil, fmt.Errorf("failed to start local OAuth callback server on %s: %w", listenAddr, err)
+	}
+
+	authURL := config.AuthCodeURL(
+		state,
+		oauth2.AccessTypeOffline,
+		oauth2.SetAuthURLParam("prompt", "select_account"),
+		oauth2.S256ChallengeOption(verifier),
+	)
 	fmt.Printf("\nGo to the following link in your browser to authorize okf:\n\n%v\n\n", authURL)
 
 	codeCh := make(chan string, 1)
 	errCh := make(chan error, 1)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		code := r.URL.Query().Get("code")
-		if code != "" {
-			fmt.Fprintf(w, "Authentication successful! You can close this window and return to the okf CLI.")
-			codeCh <- code
-		} else {
-			fmt.Fprintf(w, "Authentication failed! No code provided.")
-			codeCh <- ""
-		}
-	})
 
-	srv := &http.Server{Addr: ":8080", Handler: mux}
+	srv := &http.Server{
+		Addr:              listenAddr,
+		Handler:           newGDriveCallbackHandler(state, codeCh),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			errCh <- fmt.Errorf("failed to start local OAuth callback server on :8080: %w", err)
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			select {
+			case errCh <- fmt.Errorf("failed to start local OAuth callback server on %s: %w", listenAddr, err):
+			default:
+			}
 		}
 	}()
 
-	fmt.Println("Waiting for authorization code on http://localhost:8080/...")
+	if onReady != nil {
+		onReady(ln.Addr(), authURL)
+	}
+
+	fmt.Printf("Waiting for authorization code on http://%s/...\n", ln.Addr().String())
 
 	var authCode string
 	select {
 	case authCode = <-codeCh:
 	case err := <-errCh:
+		_ = srv.Close()
 		return nil, err
 	}
 
@@ -302,7 +373,7 @@ func getTokenFromWeb(config *oauth2.Config) (*oauth2.Token, error) {
 		return nil, fmt.Errorf("OAuth authorization failed: no code received from browser")
 	}
 
-	tok, err := config.Exchange(context.Background(), authCode)
+	tok, err := config.Exchange(context.Background(), authCode, oauth2.VerifierOption(verifier))
 	if err != nil {
 		return nil, fmt.Errorf("unable to retrieve token from web: %w", err)
 	}
