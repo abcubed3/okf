@@ -265,7 +265,7 @@ func parseFilter(raw string) (conceptFilter, error) {
 		if !hasValue || value == "" {
 			return nil, fmt.Errorf("%w: filter %q requires an x-* key (e.g. extension_key=x-team-owner)", errInvalidFilterValue, name)
 		}
-		if !strings.HasPrefix(value, "x-") || len(value) <= 2 {
+		if !isValidExtensionKey(value) {
 			return nil, fmt.Errorf("%w: extension_key %q must start with \"x-\"", errInvalidFilterValue, value)
 		}
 		return byExtensionKey(value), nil
@@ -401,8 +401,9 @@ func inspectBundle(b *bundle.Bundle, opts inspectOptions) inspectEnvelope {
 
 			summary.TotalConcepts++
 
-			typeKey := strings.TrimSpace(c.Frontmatter.Type)
-			summary.Types[typeKey]++
+			if typeKey := strings.TrimSpace(c.Frontmatter.Type); typeKey != "" {
+				summary.Types[typeKey]++
+			}
 
 			switch effectiveConceptStatus(c) {
 			case bundle.ConceptLifecycleDraft:
@@ -416,7 +417,7 @@ func inspectBundle(b *bundle.Bundle, opts inspectOptions) inspectEnvelope {
 			}
 
 			for k := range c.Frontmatter.Extra {
-				if strings.HasPrefix(k, "x-") {
+				if isValidExtensionKey(k) {
 					extKeySet[k] = struct{}{}
 				}
 			}
@@ -467,19 +468,62 @@ func (f *filterFlagList) Set(value string) error {
 	return nil
 }
 
+func isValidExtensionKey(key string) bool {
+	return strings.HasPrefix(key, "x-") && len(key) > 2
+}
+
+func partitionInspectArgs(args []string) ([]string, []string) {
+	var flags []string
+	var positional []string
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positional = append(positional, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") && arg != "-" {
+			if strings.Contains(arg, "=") {
+				flags = append(flags, arg)
+				continue
+			}
+			if arg == "-filter" || arg == "--filter" {
+				flags = append(flags, arg)
+				if i+1 < len(args) {
+					i++
+					flags = append(flags, args[i])
+				}
+				continue
+			}
+			flags = append(flags, arg)
+			continue
+		}
+		positional = append(positional, arg)
+	}
+	return flags, positional
+}
+
 // RunInspect inspects an OKF bundle and prints summary metrics or filtered concept matches as JSON.
 func RunInspect(args []string) error {
 	bundlePath := "."
 	var rawFilters filterFlagList
 
+	flagArgs, positional := partitionInspectArgs(args)
 	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	fs.Var(&rawFilters, "filter", "Filter concepts (repeatable, combined with AND): type=<v>, status=<stable|draft|deprecated>, trust_tier=<unverified|machine-confirmed|human-reviewed>, extension_key=<x-...>, stable, draft, deprecated, unverified, superseded, stale, stale_within_30_days")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(flagArgs); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
 	}
 
-	if fs.NArg() > 0 {
-		bundlePath = fs.Arg(0)
+	positional = append(positional, fs.Args()...)
+	if len(positional) > 1 {
+		return fmt.Errorf("unexpected extra arguments: %s (expected at most one bundle path)", strings.Join(positional[1:], " "))
+	}
+	if len(positional) == 1 {
+		bundlePath = positional[0]
 	}
 
 	filters := make([]conceptFilter, 0, len(rawFilters))

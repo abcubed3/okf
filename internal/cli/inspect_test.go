@@ -372,4 +372,66 @@ bad: [unclosed
 	if len(filterEnv.Concepts) != 1 || filterEnv.Concepts[0].ID != "metrics/mrr" || filterEnv.Concepts[0].Path != "metrics/mrr.md" {
 		t.Errorf("unexpected filter concepts: %+v", filterEnv.Concepts)
 	}
+
+	// Flags placed after [path] are still parsed as filter flags
+	postPathCases := []struct {
+		name string
+		args []string
+	}{
+		{name: "separate flag value after path", args: []string{tmp, "--filter", "type=Metric", "--filter", "draft"}},
+		{name: "equals flag after path", args: []string{tmp, "--filter=draft"}},
+	}
+	for _, tc := range postPathCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := captureStdout(func() {
+				if err := RunInspect(tc.args); err != nil {
+					t.Fatalf("RunInspect(%v) failed: %v", tc.args, err)
+				}
+			})
+			var env inspectEnvelope
+			if err := json.Unmarshal([]byte(out), &env); err != nil {
+				t.Fatalf("failed to unmarshal CLI filter JSON: %v\noutput:\n%s", err, out)
+			}
+			if env.Mode != inspectModeFilter || env.MatchCount == nil || *env.MatchCount != 1 {
+				t.Fatalf("unexpected filter envelope for %v: %+v", tc.args, env)
+			}
+		})
+	}
+
+	// Extra positional arguments return an error
+	if err := RunInspect([]string{tmp, "extra"}); err == nil {
+		t.Error("expected error when extra positional arguments are provided, got nil")
+	}
+
+	// --help returns nil without error
+	if err := RunInspect([]string{"--help"}); err != nil {
+		t.Errorf("RunInspect(--help) returned error: %v", err)
+	}
+}
+
+func TestInspectBundle_ExcludesBareXDashAndEmptyType(t *testing.T) {
+	b := bundle.NewBundle("/tmp/edge")
+	b.Concepts["metrics/edge"] = &bundle.Concept{
+		ID:   "metrics/edge",
+		Path: "metrics/edge.md",
+		Frontmatter: bundle.Frontmatter{
+			Type: "  ",
+			Extra: map[string]any{
+				"x-":      "bare",
+				"x-valid": "ok",
+				"non_ext": 1,
+			},
+		},
+	}
+
+	env := inspectBundle(b, inspectOptions{AsOf: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)})
+	if env.Summary == nil {
+		t.Fatal("expected summary")
+	}
+	if _, hasEmpty := env.Summary.Types[""]; hasEmpty || len(env.Summary.Types) != 0 {
+		t.Errorf("expected empty types map when concept Type is blank, got %+v", env.Summary.Types)
+	}
+	if len(env.Summary.ExtensionKeys) != 1 || env.Summary.ExtensionKeys[0] != "x-valid" {
+		t.Errorf("extension_keys = %v, want [x-valid] (excluding bare x-)", env.Summary.ExtensionKeys)
+	}
 }

@@ -16,7 +16,7 @@ okf inspect [flags] [path]
 | :--------- | :------- | :--------- | :-------------------------------------------------------------------------------------------------- |
 | `--filter` | `string` | Yes        | Filter concepts by metadata predicate. Multiple `--filter` flags are combined with logical **AND**. |
 
-When no `--filter` flags are supplied, `okf inspect` runs in **summary mode**. When one or more `--filter` flags are supplied, it runs in **filter mode**.
+When no `--filter` flags are supplied, `okf inspect` runs in **summary mode**. When one or more `--filter` flags are supplied, it runs in **filter mode**. Flags may be placed before or after `[path]`.
 
 ---
 
@@ -145,15 +145,20 @@ okf inspect --filter type=Metric --filter stable ./testdata/bundles/v0_3-example
   "filters": [
     {
       "name": "type",
-      "description": "type equals \"Metric\""
+      "description": "concept type equals \"Metric\""
     },
     {
       "name": "status",
-      "description": "lifecycle status is draft"
+      "description": "concept lifecycle status is stable"
     }
   ],
-  "match_count": 0,
-  "concepts": []
+  "match_count": 1,
+  "concepts": [
+    {
+      "id": "metrics/mrr",
+      "path": "metrics/mrr.md"
+    }
+  ]
 }
 ```
 
