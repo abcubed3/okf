@@ -15,7 +15,8 @@ This directory provides in-depth guides on using the `okf` CLI for various tasks
 3. [Context Assembly](assembly.md) - Learn how `okf` builds a knowledge graph from your OKF bundle and assembles deterministic context for AI agents.
 4. [Model Context Protocol (MCP)](mcp.md) - Serve your OKF bundle to MCP clients over Standard I/O or Streamable HTTP.
 5. [MCP Apps Interactive UI Plan](mcp-apps-plan.md) - Implementation plan for adding an `io.modelcontextprotocol/ui` interactive UI extension alongside `okf`'s MCP tools.
-6. [Marketplace Publishing Guide](MARKETPLACE_PUBLISHING.md) - Guide for publishing `okf lint` to GitHub Marketplace and GitLab CI Catalog.
+6. [Inspecting Bundles](inspect.md) - CLI reference for `okf inspect` summary metrics and metadata filtering.
+7. [Marketplace Publishing Guide](MARKETPLACE_PUBLISHING.md) - Guide for publishing `okf lint` to GitHub Marketplace and GitLab CI Catalog.
 
 ---
 

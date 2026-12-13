@@ -6,7 +6,7 @@
 
 ## Subdirectories & Boundaries
 
-- `cli`: [`./cli/README.md`](./cli/README.md) - Implements top-level `okf` CLI subcommand routing (`Execute`), flag parsing, and command execution handlers (`RunLint`, `RunHarvest`, `RunAssemble`, `RunServer`, `RunLsp`, `RunDoc`, `RunSync`, `RunExport`, `RunDiff`, `RunMerge`, `RunPublish`, `RunPull`, `RunPush`, `RunSearch`, `RunSkill`, `RunAsk`, `RunAuth`, `RunAuthLogin`) delegating to `pkg/*` domain services.
+- `cli`: [`./cli/README.md`](./cli/README.md) - Implements top-level `okf` CLI subcommand routing (`Execute`), flag parsing, and command execution handlers (`RunLint`, `RunInspect`, `RunHarvest`, `RunAssemble`, `RunServer`, `RunLsp`, `RunDoc`, `RunSync`, `RunExport`, `RunDiff`, `RunMerge`, `RunPublish`, `RunPull`, `RunPush`, `RunSearch`, `RunSkill`, `RunAsk`, `RunAuth`, `RunAuthLogin`) delegating to `pkg/*` domain services.
 
 ## Verification
 
