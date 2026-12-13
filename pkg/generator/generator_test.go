@@ -175,3 +175,99 @@ func TestGenerate_V03BundlePortalAndRootLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerate_XSSSanitizationInVizHTML(t *testing.T) {
+	bundleDir := t.TempDir()
+	tablesDir := filepath.Join(bundleDir, "tables")
+	if err := os.MkdirAll(tablesDir, 0755); err != nil {
+		t.Fatalf("mkdir tables: %v", err)
+	}
+
+	indexMD := "# XSS Regression Bundle\n\nTest bundle for viz.html sanitization.\n"
+	if err := os.WriteFile(filepath.Join(bundleDir, "index.md"), []byte(indexMD), 0644); err != nil {
+		t.Fatalf("write index.md: %v", err)
+	}
+
+	logMD := "# Update Log\n\n<iframe src=\"about:blank\" data-inert-marker=\"okf-xss-check\"></iframe>\n\nSafe log entry.\n"
+	if err := os.WriteFile(filepath.Join(bundleDir, "log.md"), []byte(logMD), 0644); err != nil {
+		t.Fatalf("write log.md: %v", err)
+	}
+
+	conceptMD := `---
+type: BigQuery Table
+title: XSS Check Table
+description: Verifies quote escaping and HTML sanitization
+resource: 'https://example.com/" data-inert-attr="okf-attr-breakout'
+status: 'active" data-inert-status="okf-status-breakout'
+tags:
+  - 'tag"quote'
+---
+
+<iframe src="about:blank" data-inert-marker="okf-xss-check"></iframe>
+
+> [!NOTE]
+> Preserved GFM alert content.
+
+[Unsafe JS](javascript:alert(1))
+![Unsafe Data Img](data:image/svg+xml,<svg/>)
+
+## Citations
+[1] [Data Scheme Citation](data:text/plain,okf-uri-scheme-check)
+[2] [Relative Spec](./docs/spec.pdf)
+`
+	if err := os.WriteFile(filepath.Join(tablesDir, "xss_check.md"), []byte(conceptMD), 0644); err != nil {
+		t.Fatalf("write concept md: %v", err)
+	}
+
+	outDir := t.TempDir()
+	if err := Generate(bundleDir, outDir); err != nil {
+		t.Fatalf("Generate() failed: %v", err)
+	}
+
+	vizBytes, err := os.ReadFile(filepath.Join(outDir, "viz.html"))
+	if err != nil {
+		t.Fatalf("read viz.html: %v", err)
+	}
+	viz := string(vizBytes)
+
+	required := []string{
+		`dompurify@3.2.4/dist/purify.min.js`,
+		`integrity="sha256-`,
+		`.replace(/"/g, '&quot;')`,
+		`.replace(/'/g, '&#39;')`,
+		`function safeHref(uri)`,
+		`function safeClassToken(s)`,
+		`function sanitizeHtml(dirty)`,
+		`bodyEl.innerHTML = sanitizeHtml(marked.parse(`,
+		`logBody.innerHTML = sanitizeHtml(marked.parse(bundle.log))`,
+		`var safeUri = safeHref(rawUri);`,
+		`var safeRes = safeHref(meta.resource);`,
+	}
+	for _, want := range required {
+		if !strings.Contains(viz, want) {
+			t.Errorf("expected viz.html to contain %q", want)
+		}
+	}
+
+	forbidden := []string{
+		`bodyEl.innerHTML = marked.parse(`,
+		`logBody.innerHTML = marked.parse(`,
+		`d.textContent = String(s);`,
+		`href="javascript:void(0)"`,
+		`a.href = 'javascript:void(0)'`,
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(viz, bad) {
+			t.Errorf("expected viz.html NOT to contain unsafe pattern %q", bad)
+		}
+	}
+
+	// Ensure concept JSON was generated with parsed citations
+	conceptBytes, err := os.ReadFile(filepath.Join(outDir, "concepts", "tables", "xss_check.json"))
+	if err != nil {
+		t.Fatalf("expected concept JSON to exist: %v", err)
+	}
+	if !strings.Contains(string(conceptBytes), `"citations":[`) {
+		t.Errorf("expected concept JSON to include parsed citations, got: %s", string(conceptBytes))
+	}
+}
