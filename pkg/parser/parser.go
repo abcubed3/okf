@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/abcubed3/okf/pkg/internal/links"
 	"github.com/abcubed3/okf/pkg/markdown"
 )
 
@@ -61,19 +62,27 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 		return nil, fmt.Errorf("root path is not a directory")
 	}
 
+	bundleRoot, err := links.OpenBundleRoot(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open bundle root: %w", err)
+	}
+	defer func() { _ = bundleRoot.Close() }()
+
 	b := bundle.NewBundle(absRoot)
 
 	type fileJob struct {
-		path      string
 		relPath   string
 		conceptID string
 		size      int64
+		isSymlink bool
 	}
 
 	var jobs []fileJob
 
+	walkRoot := bundleRoot.RealRoot()
+
 	// 1. Walk directory sequentially to collect all candidate file paths (fast metadata-only check)
-	err = filepath.Walk(absRoot, func(path string, info os.FileInfo, err error) error {
+	err = filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -84,7 +93,7 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 		// Skip dot-directories (.git, .okf, .okf_cache, etc.) and node_modules
 		if info.IsDir() {
 			name := info.Name()
-			if path != absRoot && (strings.HasPrefix(name, ".") || name == "node_modules") {
+			if path != walkRoot && (strings.HasPrefix(name, ".") || name == "node_modules") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -96,10 +105,12 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 		}
 
 		// Get relative path
-		relPath, err := filepath.Rel(absRoot, path)
+		relPath, err := filepath.Rel(walkRoot, path)
 		if err != nil {
 			return err
 		}
+
+		isSymlink := info.Mode()&os.ModeSymlink != 0
 
 		filename := filepath.Base(relPath)
 		// Skip reserved files from being parsed as regular concepts.
@@ -108,14 +119,14 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 			relSlash := filepath.ToSlash(relPath)
 			id := strings.TrimSuffix(relSlash, ".md")
 			var reservedDoc *bundle.Concept
-			if info.Size() > opts.MaxFileSize {
+			if !isSymlink && info.Size() > opts.MaxFileSize {
 				reservedDoc = &bundle.Concept{
 					ID:         id,
 					Path:       relPath,
 					ParseError: fmt.Sprintf("file size %d bytes exceeds the limit of %d bytes", info.Size(), opts.MaxFileSize),
 				}
 			} else {
-				doc, parseErr := markdown.ParseFileWithLimit[bundle.Frontmatter](path, relPath, opts.MaxFileSize)
+				doc, parseErr := parseContainedMarkdownFile(bundleRoot, relPath, opts.MaxFileSize)
 				c := conceptFromMarkdownDoc(doc, id)
 				if parseErr != nil {
 					if c == nil {
@@ -144,10 +155,10 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 		// Calculate Concept ID (relative path without .md)
 		conceptID := strings.TrimSuffix(filepath.ToSlash(relPath), ".md")
 		jobs = append(jobs, fileJob{
-			path:      path,
 			relPath:   relPath,
 			conceptID: conceptID,
 			size:      info.Size(),
+			isSymlink: isSymlink,
 		})
 
 		return nil
@@ -192,7 +203,7 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 						return
 					}
 					var concept *bundle.Concept
-					if job.size > opts.MaxFileSize {
+					if !job.isSymlink && job.size > opts.MaxFileSize {
 						parseErr := fmt.Errorf("file size %d bytes exceeds the limit of %d bytes", job.size, opts.MaxFileSize)
 						concept = &bundle.Concept{
 							ID:         job.conceptID,
@@ -200,7 +211,7 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 							ParseError: parseErr.Error(),
 						}
 					} else {
-						doc, parseErr := markdown.ParseFileWithLimit[bundle.Frontmatter](job.path, job.relPath, opts.MaxFileSize)
+						doc, parseErr := parseContainedMarkdownFile(bundleRoot, job.relPath, opts.MaxFileSize)
 						if parseErr != nil {
 							concept = &bundle.Concept{
 								ID:         job.conceptID,
@@ -254,6 +265,27 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 	}
 
 	return b, nil
+}
+
+func parseContainedMarkdownFile(bundleRoot *links.BundleRoot, relPath string, maxFileSize int64) (*markdown.Document[bundle.Frontmatter], error) {
+	f, err := bundleRoot.Open(relPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat %q: %w", filepath.ToSlash(relPath), err)
+	}
+	if fi.IsDir() {
+		return nil, fmt.Errorf("path %q is a directory", filepath.ToSlash(relPath))
+	}
+	if fi.Size() > maxFileSize {
+		return nil, fmt.Errorf("file size %d bytes exceeds the limit of %d bytes", fi.Size(), maxFileSize)
+	}
+
+	return markdown.ParseReaderWithLimit[bundle.Frontmatter](f, relPath, maxFileSize)
 }
 
 // ParseConceptFile reads a single file from the filesystem and splits it into frontmatter and body.
