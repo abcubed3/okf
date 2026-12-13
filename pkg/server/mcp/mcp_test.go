@@ -7,7 +7,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/abcubed3/okf/pkg/ai"
+	"github.com/abcubed3/okf/pkg/bundle"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
