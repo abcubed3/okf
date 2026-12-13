@@ -811,20 +811,20 @@ func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest,
 	rawContent := formatRawConcept(c)
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: rawContent,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: rawContent,
 			},
-		}, GetConceptResult{
-			ID:            c.ID,
-			Path:          c.Path,
-			Frontmatter:   c.Frontmatter,
-			Body:          c.Body,
-			TrustTier:     c.TrustTier(),
-			ResolvedQuery: c.ResolvedQuery(snap.bundle.Path),
-			Citations:     c.Citations,
-		}, nil
+		},
+	}, GetConceptResult{
+		ID:            c.ID,
+		Path:          c.Path,
+		Frontmatter:   c.Frontmatter,
+		Body:          c.Body,
+		TrustTier:     c.TrustTier(),
+		ResolvedQuery: c.ResolvedQuery(snap.bundle.Path),
+		Citations:     c.Citations,
+	}, nil
 }
 
 // AssembleContextArgs represents the parameters configuring relationship graph context building.
@@ -892,17 +892,17 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 	}
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: res.Context,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: res.Context,
 			},
-		}, AssembleContextResult{
-			Context:         res.Context,
-			TotalTokens:     res.TotalTokens,
-			TotalCharacters: res.TotalCharacters,
-			Nodes:           nodes,
-		}, nil
+		},
+	}, AssembleContextResult{
+		Context:         res.Context,
+		TotalTokens:     res.TotalTokens,
+		TotalCharacters: res.TotalCharacters,
+		Nodes:           nodes,
+	}, nil
 }
 
 // ExportAgentSkillArgs defines parameters for exporting an agent skill.
@@ -991,7 +991,6 @@ type AskKnowledgeBaseResult struct {
 // handleAskKnowledgeBase performs grounded Q&A over the OKF knowledge graph.
 func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRequest, args AskKnowledgeBaseArgs) (*sdk.CallToolResult, AskKnowledgeBaseResult, error) {
 	s.mu.RLock()
-	b := s.bundle
 	askFn := s.askBundle
 	s.mu.RUnlock()
 	if askFn == nil {
@@ -1020,7 +1019,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		Graph:       snap.graph,
 	}
 
-	res, err := ai.AskBundle(ctx, snap.bundle, args.Query, opts)
+	res, err := askFn(ctx, snap.bundle, args.Query, opts)
 	if err != nil {
 		return nil, AskKnowledgeBaseResult{}, err
 	}
@@ -1035,17 +1034,17 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 	}
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: res.Answer,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: res.Answer,
 			},
-		}, AskKnowledgeBaseResult{
-			Query:              res.Query,
-			Answer:             res.Answer,
-			SeedConcept:        res.SeedConcept,
-			ReferencedConcepts: refConcepts,
-			Attestations:       attestations,
-			Offline:            res.Offline,
-		}, nil
+		},
+	}, AskKnowledgeBaseResult{
+		Query:              res.Query,
+		Answer:             res.Answer,
+		SeedConcept:        res.SeedConcept,
+		ReferencedConcepts: refConcepts,
+		Attestations:       attestations,
+		Offline:            res.Offline,
+	}, nil
 }
