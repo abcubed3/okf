@@ -991,7 +991,6 @@ type AskKnowledgeBaseResult struct {
 // handleAskKnowledgeBase performs grounded Q&A over the OKF knowledge graph.
 func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRequest, args AskKnowledgeBaseArgs) (*sdk.CallToolResult, AskKnowledgeBaseResult, error) {
 	s.mu.RLock()
-	b := s.bundle
 	askFn := s.askBundle
 	s.mu.RUnlock()
 	if askFn == nil {

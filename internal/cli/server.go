@@ -28,7 +28,8 @@ func RunServer(args []string) error {
 	remote := fs.Bool("remote", false, "Proxy requests to the hosted MCP server on the OKF Hub")
 	host := fs.String("host", "", "OKF Hub host URL (overrides OKF_HUB_HOST and ~/.okf/config.json)")
 	apiKey := fs.String("api-key", "", "OKF Hub API Key (overrides OKF_HUB_API_KEY and ~/.okf/config.json)")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
 
@@ -44,8 +45,8 @@ func RunServer(args []string) error {
 			return fmt.Errorf("--remote only supports stdio transport (--transport http and --port cannot be used with --remote)")
 		}
 		target := *bundlePath
-		if target == "." && fs.NArg() > 0 {
-			target = fs.Arg(0)
+		if target == "." && len(positional) > 0 {
+			target = positional[0]
 		}
 		resolvedHost := config.GetHost(*host)
 		resolvedKey := config.GetAPIKey(*apiKey)

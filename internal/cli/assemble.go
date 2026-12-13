@@ -24,14 +24,15 @@ func RunAssemble(args []string) error {
 	format := fs.String("format", defaults.Format, "Output format: 'xml' or 'markdown'")
 	monitor := fs.Bool("monitor", false, "Display visual feedback showing context window consumption")
 	remote := fs.Bool("remote", false, "Run assemble in remote tracking mode")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 1 {
+	if len(positional) < 1 {
 		return fmt.Errorf("start Concept ID is required. Usage: okf assemble <concept-id> [flags]")
 	}
-	startID := fs.Arg(0)
+	startID := positional[0]
 
 	localPath, cleanup, err := parser.ResolvePath(*bundlePath)
 	if err != nil {
