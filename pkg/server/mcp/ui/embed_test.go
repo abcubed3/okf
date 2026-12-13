@@ -27,9 +27,12 @@ func TestRenderViewHTML_AllViewsAndConcurrent(t *testing.T) {
 				if !strings.Contains(html, `data-initial-view="`+view+`"`) {
 					t.Errorf("RenderViewHTML(%q) missing data-initial-view", view)
 				}
-				if strings.Contains(html, "{{APP_CSS}}") || strings.Contains(html, "{{APP_JS}}") ||
+				if strings.Contains(html, "{{APP_CSS}}") || strings.Contains(html, "{{A11Y_JS}}") || strings.Contains(html, "{{APP_JS}}") ||
 					strings.Contains(html, "{{TYPE_COLORS_JSON}}") || strings.Contains(html, "{{DEFAULT_TYPE_COLOR_JSON}}") {
 					t.Errorf("RenderViewHTML(%q) left unreplaced template placeholders", view)
+				}
+				if !strings.Contains(html, "OKFA11y") {
+					t.Errorf("RenderViewHTML(%q) missing embedded OKFA11y helper", view)
 				}
 				if !strings.Contains(html, "--accent-fg:") {
 					t.Errorf("RenderViewHTML(%q) missing shared uitokens CSS", view)

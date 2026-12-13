@@ -329,7 +329,13 @@ code, pre {
 
 .nav-list { list-style: none; }
 
+button.nav-item,
 .nav-item {
+  width: 100%;
+  background: none;
+  border: none;
+  font-family: inherit;
+  text-align: left;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -428,7 +434,7 @@ code, pre {
 
 .graph-tooltip {
   position: absolute;
-  pointer-events: none;
+  pointer-events: auto;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
@@ -806,7 +812,8 @@ code, pre {
   gap: 4px;
 }
 
-.form-row label {
+.form-row label,
+.form-row .form-label {
   font-size: 12px;
   font-weight: 500;
   color: var(--muted);

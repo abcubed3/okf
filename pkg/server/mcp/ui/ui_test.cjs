@@ -1,6 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
+const a11y = require('./a11y.js');
 const md = require('./markdown.js');
 const app = require('./app.js');
 const graph = require('./graph.js');
@@ -245,4 +248,252 @@ test('bridge: CSS variable guard, theme override clear, request timeout, and tea
     global.addEventListener = origAdd;
     global.removeEventListener = origRemove;
   }
+});
+
+function createMockElement(initialAttrs = {}) {
+  const attrs = Object.assign({}, initialAttrs);
+  const classes = new Set();
+  const listeners = {};
+  return {
+    id: attrs.id || '',
+    hidden: false,
+    textContent: '',
+    innerHTML: '',
+    style: {},
+    classList: {
+      toggle: (cls, force) => {
+        const shouldAdd = force === undefined ? !classes.has(cls) : Boolean(force);
+        if (shouldAdd) classes.add(cls);
+        else classes.delete(cls);
+        return shouldAdd;
+      },
+      contains: (cls) => classes.has(cls),
+    },
+    setAttribute: (k, v) => {
+      attrs[k] = String(v);
+      if (k === 'id') this.id = String(v);
+    },
+    getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+    removeAttribute: (k) => { delete attrs[k]; },
+    addEventListener: (ev, fn) => {
+      if (!listeners[ev]) listeners[ev] = [];
+      listeners[ev].push(fn);
+    },
+    removeEventListener: (ev, fn) => {
+      if (!listeners[ev]) return;
+      listeners[ev] = listeners[ev].filter((f) => f !== fn);
+    },
+    dispatch: (ev, payload) => {
+      (listeners[ev] || []).forEach((fn) => fn(payload || {}));
+    },
+    getBoundingClientRect: () => ({ left: 100, top: 80, width: 40, height: 40, bottom: 120, right: 140 }),
+  };
+}
+
+test('a11y: syncPressedState and setSegmentedGroupValue keep aria-pressed and .active in sync', () => {
+  const btnA = createMockElement({ 'data-dir': 'outbound' });
+  const btnB = createMockElement({ 'data-dir': 'inbound' });
+  const btnC = createMockElement({ 'data-dir': 'bidirectional' });
+
+  assert.equal(a11y.syncPressedState(btnA, true), true);
+  assert.equal(btnA.getAttribute('aria-pressed'), 'true');
+  assert.equal(btnA.classList.contains('active'), true);
+
+  assert.equal(a11y.syncPressedState(btnA, false), false);
+  assert.equal(btnA.getAttribute('aria-pressed'), 'false');
+  assert.equal(btnA.classList.contains('active'), false);
+
+  const group = {
+    querySelectorAll: (sel) => (sel === '.seg-btn' ? [btnA, btnB, btnC] : []),
+  };
+  a11y.setSegmentedGroupValue(group, 'data-dir', 'inbound');
+  assert.equal(btnA.getAttribute('aria-pressed'), 'false');
+  assert.equal(btnA.classList.contains('active'), false);
+  assert.equal(btnB.getAttribute('aria-pressed'), 'true');
+  assert.equal(btnB.classList.contains('active'), true);
+  assert.equal(btnC.getAttribute('aria-pressed'), 'false');
+  assert.equal(btnC.classList.contains('active'), false);
+});
+
+test('a11y: announceLive sets live-region attributes and uses clear-then-set cycle', async () => {
+  const statusEl = createMockElement();
+  statusEl.textContent = '3 concepts';
+
+  a11y.announceLive(statusEl, '3 concepts', { role: 'status', politeness: 'polite', delay: 5 });
+  assert.equal(statusEl.getAttribute('role'), 'status');
+  assert.equal(statusEl.getAttribute('aria-live'), 'polite');
+  assert.equal(statusEl.getAttribute('aria-atomic'), 'true');
+  // Cleared synchronously before re-applying so repeated messages announce.
+  assert.equal(statusEl.textContent, '');
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(statusEl.textContent, '3 concepts');
+
+  const alertEl = createMockElement();
+  a11y.announceLive(alertEl, 'Export failed', { role: 'alert', politeness: 'assertive', sync: true });
+  assert.equal(alertEl.getAttribute('role'), 'alert');
+  assert.equal(alertEl.getAttribute('aria-live'), 'assertive');
+  assert.equal(alertEl.textContent, 'Export failed');
+
+  const htmlEl = createMockElement();
+  a11y.announceLive(htmlEl, 'Valid', { html: '<span>Valid</span>', sync: true });
+  assert.equal(htmlEl.innerHTML, '<span>Valid</span>');
+});
+
+test('a11y: createAccessibleTooltip supports focus, hover-bridge persistence, and Escape dismissal', async () => {
+  const docListeners = {};
+  const origDoc = global.document;
+  try {
+    global.document = {
+      addEventListener: (ev, fn) => {
+        if (!docListeners[ev]) docListeners[ev] = [];
+        docListeners[ev].push(fn);
+      },
+      removeEventListener: (ev, fn) => {
+        if (!docListeners[ev]) return;
+        docListeners[ev] = docListeners[ev].filter((f) => f !== fn);
+      },
+    };
+
+    const tooltipEl = createMockElement({ id: 'graph-tooltip' });
+    tooltipEl.hidden = true;
+    const containerEl = {
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }),
+    };
+    const triggerEl = createMockElement({ 'aria-describedby': 'existing-hint' });
+
+    const ctrl = a11y.createAccessibleTooltip(tooltipEl, containerEl, { hideDelayMs: 15 });
+    assert.equal(tooltipEl.getAttribute('role'), 'tooltip');
+
+    ctrl.bindTrigger(triggerEl, () => '<strong>Users</strong>');
+
+    // Focus opens tooltip using anchor-rect fallback and preserves existing aria-describedby tokens.
+    triggerEl.dispatch('focus');
+    assert.equal(ctrl.isOpen(), true);
+    assert.equal(tooltipEl.hidden, false);
+    assert.equal(tooltipEl.innerHTML, '<strong>Users</strong>');
+    assert.equal(triggerEl.getAttribute('aria-describedby'), 'existing-hint graph-tooltip');
+    assert.equal(tooltipEl.style.left, '128px');
+    assert.equal(tooltipEl.style.top, '128px');
+
+    // Pressing Escape closes tooltip without moving focus and cleans up aria-describedby.
+    let blurCalled = false;
+    triggerEl.blur = () => { blurCalled = true; };
+    (docListeners.keydown || []).forEach((fn) => fn({ key: 'Escape' }));
+    assert.equal(ctrl.isOpen(), false);
+    assert.equal(tooltipEl.hidden, true);
+    assert.equal(triggerEl.getAttribute('aria-describedby'), 'existing-hint');
+    assert.equal(blurCalled, false);
+
+    // Mouseenter opens with pointer coordinates; moving onto tooltip keeps it open.
+    triggerEl.dispatch('mouseenter', { clientX: 200, clientY: 150 });
+    assert.equal(ctrl.isOpen(), true);
+    assert.equal(tooltipEl.style.left, '212px');
+    assert.equal(tooltipEl.style.top, '162px');
+
+    triggerEl.dispatch('mouseleave');
+    tooltipEl.dispatch('mouseenter');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(ctrl.isOpen(), true);
+
+    // Leaving tooltip closes it after the hover-bridge delay.
+    tooltipEl.dispatch('mouseleave');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(ctrl.isOpen(), false);
+    assert.equal(tooltipEl.hidden, true);
+
+    ctrl.destroy();
+    assert.equal((docListeners.keydown || []).length, 0);
+  } finally {
+    global.document = origDoc;
+  }
+});
+
+test('index.html: static DOM/ARIA assertions for labels, segmented groups, live regions, and tooltip', () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+
+  // Verify {{A11Y_JS}} is embedded before {{GRAPH_JS}} and {{APP_JS}}.
+  const a11yPos = html.indexOf('{{A11Y_JS}}');
+  const graphPos = html.indexOf('{{GRAPH_JS}}');
+  const appPos = html.indexOf('{{APP_JS}}');
+  assert.ok(a11yPos > 0 && a11yPos < graphPos && a11yPos < appPos, '{{A11Y_JS}} must precede graph.js and app.js');
+
+  // Collect all element IDs and explicit <label for="..."> targets.
+  const allIds = new Set();
+  for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+    allIds.add(m[1]);
+  }
+  const labelForIds = new Set();
+  for (const m of html.matchAll(/<label\b[^>]*\bfor="([^"]+)"/g)) {
+    labelForIds.add(m[1]);
+  }
+
+  // Every input, select, and textarea must have an accessible label.
+  const controlRe = /<(input|select|textarea)\b([^>]*)>/gi;
+  let controlCount = 0;
+  for (const m of html.matchAll(controlRe)) {
+    controlCount++;
+    const tag = m[1].toLowerCase();
+    const attrs = m[2];
+    const idMatch = attrs.match(/\bid="([^"]+)"/);
+    const id = idMatch ? idMatch[1] : '';
+    const hasAriaLabel = /\baria-label="[^"]+"/i.test(attrs);
+    const ariaLabelledByMatch = attrs.match(/\baria-labelledby="([^"]+)"/i);
+    const hasValidLabelledBy = Boolean(
+      ariaLabelledByMatch &&
+      ariaLabelledByMatch[1].trim().split(/\s+/).every((refId) => allIds.has(refId))
+    );
+    const hasForLabel = Boolean(id && labelForIds.has(id));
+    // Check if wrapped directly inside a <label ...>...</label> (e.g., checkbox rows).
+    const beforeControl = html.slice(Math.max(0, m.index - 200), m.index);
+    const lastOpenLabel = beforeControl.lastIndexOf('<label');
+    const lastCloseLabel = beforeControl.lastIndexOf('</label>');
+    const wrappedInLabel = lastOpenLabel !== -1 && lastOpenLabel > lastCloseLabel;
+
+    assert.ok(
+      hasAriaLabel || hasValidLabelledBy || hasForLabel || wrappedInLabel,
+      `Control <${tag}${id ? ' id="' + id + '"' : ''}> is missing an accessible label`
+    );
+  }
+  assert.ok(controlCount >= 14, `Expected at least 14 form controls, found ${controlCount}`);
+
+  // Every segmented group must have role="group", accessible name, and aria-pressed on .seg-btn buttons.
+  for (const groupId of ['asm-direction-group', 'asm-encoding-group', 'asm-format-group', 'skill-mode-group']) {
+    const groupRe = new RegExp(`<div\\b([^>]*id="${groupId}"[^>]*)>([\\s\\S]*?)<\\/div>`);
+    const gm = html.match(groupRe);
+    assert.ok(gm, `Missing segmented group #${groupId}`);
+    assert.match(gm[1], /\brole="group"/, `#${groupId} must have role="group"`);
+    assert.match(gm[1], /\b(aria-label|aria-labelledby)="[^"]+"/, `#${groupId} must have an accessible name`);
+    const btns = [...gm[2].matchAll(/<button\b([^>]*)>/g)];
+    assert.ok(btns.length >= 2, `#${groupId} must contain segmented buttons`);
+    for (const b of btns) {
+      assert.match(b[1], /\baria-pressed="(true|false)"/, `Button in #${groupId} must have aria-pressed`);
+    }
+  }
+
+  // Every status/error banner must have a live-region role and aria-live.
+  const liveRegions = [
+    { id: 'pending-badge', role: 'status', live: 'polite' },
+    { id: 'toast-banner', role: 'status', live: 'polite' },
+    { id: 'exp-count', role: 'status', live: 'polite' },
+    { id: 'skill-error-banner', role: 'alert', live: 'assertive' },
+    { id: 'gov-summary', role: 'status', live: 'polite' },
+  ];
+  for (const lr of liveRegions) {
+    const elRe = new RegExp(`<[^>]*\\bid="${lr.id}"[^>]*>`);
+    const em = html.match(elRe);
+    assert.ok(em, `Missing live region #${lr.id}`);
+    assert.match(em[0], new RegExp(`\\brole="${lr.role}"`), `#${lr.id} must have role="${lr.role}"`);
+    assert.match(em[0], new RegExp(`\\baria-live="${lr.live}"`), `#${lr.id} must have aria-live="${lr.live}"`);
+    assert.match(em[0], /\baria-atomic="true"/, `#${lr.id} must have aria-atomic="true"`);
+  }
+
+  // Tooltip and theme toggle assertions.
+  const tooltipMatch = html.match(/<[^>]*\bid="graph-tooltip"[^>]*>/);
+  assert.ok(tooltipMatch, 'Missing #graph-tooltip');
+  assert.match(tooltipMatch[0], /\brole="tooltip"/, '#graph-tooltip must have role="tooltip"');
+
+  const themeMatch = html.match(/<button[^>]*\bid="theme-btn"[^>]*>/);
+  assert.ok(themeMatch, 'Missing #theme-btn');
+  assert.match(themeMatch[0], /\baria-pressed="(true|false)"/, '#theme-btn must have aria-pressed');
 });

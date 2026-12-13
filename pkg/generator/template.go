@@ -278,6 +278,7 @@ const HTMLTemplate = `<!DOCTYPE html>
 
         .nav-list { list-style: none; margin-bottom: 4px; }
 
+        button.nav-item,
         .nav-item {
             display: flex;
             align-items: center;
@@ -814,7 +815,7 @@ const HTMLTemplate = `<!DOCTYPE html>
     <strong class="bundle-name" id="bundle-name"></strong>
     <div class="header-spacer"></div>
     <div class="header-controls">
-        <span class="ctrl-label">Layout</span>
+        <label class="ctrl-label" for="layout-select">Layout</label>
         <select class="ctrl-select" id="layout-select" title="Graph layout algorithm">
             <option value="cose">Force</option>
             <option value="concentric">Concentric</option>
@@ -822,8 +823,8 @@ const HTMLTemplate = `<!DOCTYPE html>
             <option value="circle">Circle</option>
             <option value="grid">Grid</option>
         </select>
-        <button class="ctrl-btn" id="reset-btn">Reset view</button>
-        <button class="icon-btn" id="theme-btn" title="Toggle dark/light mode" aria-label="Toggle theme">
+        <button type="button" class="ctrl-btn" id="reset-btn">Reset view</button>
+        <button type="button" class="icon-btn" id="theme-btn" title="Toggle dark/light mode" aria-label="Toggle theme" aria-pressed="false">
             <svg id="sun-icon" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
                  fill="none" stroke="currentColor" stroke-width="2" style="display:none">
                 <circle cx="12" cy="12" r="4"/>
@@ -851,9 +852,9 @@ const HTMLTemplate = `<!DOCTYPE html>
                     <circle cx="11" cy="11" r="8"/>
                     <path d="m21 21-4.35-4.35"/>
                 </svg>
-                <input id="search" type="search" placeholder="Search concepts…" autocomplete="off">
+                <input id="search" type="search" placeholder="Search concepts…" aria-label="Search concepts" autocomplete="off">
             </div>
-            <select id="filter-type" title="Filter by concept type">
+            <select id="filter-type" title="Filter by concept type" aria-label="Filter by concept type">
                 <option value="">All types</option>
             </select>
         </div>
@@ -870,7 +871,7 @@ const HTMLTemplate = `<!DOCTYPE html>
     </aside>
 
     <!-- ── Main ───────────────────────────────────────────────── -->
-    <div class="main">
+    <main class="main">
 
         <!-- Graph canvas -->
         <div id="graph" role="region" aria-label="Concept relationship graph">
@@ -894,7 +895,7 @@ const HTMLTemplate = `<!DOCTYPE html>
                         <path d="M12 8v4l3 3"/><circle cx="12" cy="12" r="10"/>
                     </svg>
                     <h2>Update Log</h2>
-                    <button class="close-log" id="close-log" title="Close">&times;</button>
+                    <button type="button" class="close-log" id="close-log" title="Close" aria-label="Close update log">&times;</button>
                 </div>
                 <div class="markdown-body" id="log-body"></div>
             </div>
@@ -928,7 +929,7 @@ const HTMLTemplate = `<!DOCTYPE html>
             </article>
 
         </section>
-    </div>
+    </main>
 </div>
 
 <!-- Bundle data (injected by okf doc) -->
@@ -1825,6 +1826,8 @@ function applyTheme(isDark) {
     document.documentElement.classList.toggle('dark', isDark);
     sunIcon.style.display  = isDark ? 'block' : 'none';
     moonIcon.style.display = isDark ? 'none'  : 'block';
+    var themeBtn = document.getElementById('theme-btn');
+    if (themeBtn) themeBtn.setAttribute('aria-pressed', isDark ? 'true' : 'false');
     if (cy) cy.style(graphStyle());
 }
 
