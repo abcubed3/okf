@@ -24,6 +24,8 @@ func Execute(args []string, version, commit, date string) error {
 	cmdArgs := args[1:]
 
 	switch subcommand {
+	case "init":
+		return RunInit(cmdArgs)
 	case "lint":
 		return RunLint(cmdArgs)
 	case "inspect":
@@ -56,6 +58,8 @@ func Execute(args []string, version, commit, date string) error {
 		return RunSearch(cmdArgs)
 	case "skill":
 		return RunSkill(cmdArgs)
+	case "agent":
+		return RunAgent(cmdArgs)
 	case "ask":
 		return RunAsk(cmdArgs)
 	case "auth":
@@ -82,13 +86,14 @@ func printUsage() {
 	fmt.Println("\nUsage:")
 	fmt.Println("  okf <command> [arguments]")
 	fmt.Println("\nAvailable Commands:")
+	fmt.Println("  init [path] [flags]      Scaffold a new OKF v0.3 knowledge bundle from embedded templates")
 	fmt.Println("  lint [path]              Validate an OKF knowledge bundle directory (defaults to '.')")
 	fmt.Println("  inspect [flags] [path]   Inspect bundle summary metrics or filter concepts as JSON")
 	fmt.Println("  harvest <type> [flags]   Harvest metadata and generate OKF concepts")
 	fmt.Println("  assemble <id> [flags]    Assemble dynamic context from a concept ID")
 	fmt.Println("  lsp                      Start the OKF Language Server Protocol implementation")
 	fmt.Println("  mcp [flags]              Start the OKF MCP (Model Context Protocol) Server")
-	fmt.Println("  doc [flags]              Compile OKF bundle into an interactive documentation portal")
+	fmt.Println("  doc [serve] [flags]      Compile or locally preview an OKF documentation portal with live reload")
 	fmt.Println("  sync [flags]             Start the bi-directional knowledge sync daemon")
 	fmt.Println("  export <type> [flags]    Export OKF bundles to other structured metadata formats")
 	fmt.Println("  diff <path-a> <path-b>   Compare two OKF bundles for drift")
@@ -99,6 +104,7 @@ func printUsage() {
 	fmt.Println("  pull <uri> [flags]       Pull an OKF bundle from the Hub")
 	fmt.Println("  search [query] [flags]   Search public and private OKF bundles on the Hub")
 	fmt.Println("  skill <subcommand> [...] Manage AI Agent Skills (export bundle to SKILL.md, install official skill)")
+	fmt.Println("  agent <subcommand> [...] Configure AI coding agents (install OKF skill and register MCP server)")
 	fmt.Println("  ask \"<question>\" [flags] Ask grounded questions over the OKF knowledge graph")
 	fmt.Println("  version, -v, --version   Print version information")
 	fmt.Println("  help, -h, --help         Display help information")

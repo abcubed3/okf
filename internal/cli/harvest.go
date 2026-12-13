@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
 	"cloud.google.com/go/bigquery"
 	"github.com/abcubed3/okf/pkg/ai"
+	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/harvester"
 	"github.com/abcubed3/okf/pkg/parser"
 	"github.com/go-git/go-git/v5"
@@ -18,6 +20,76 @@ import (
 	_ "github.com/googleapis/go-sql-spanner"
 	_ "github.com/lib/pq"
 )
+
+func addHarvestWriteFlags(fs *flag.FlagSet) (dryRun *bool, force *bool) {
+	dryRun = fs.Bool("dry-run", false, "Preview harvest file actions without creating directories or writing files")
+	force = fs.Bool("force", false, "Overwrite existing concept files without skipping")
+	return dryRun, force
+}
+
+func writeAndReportHarvest(concepts []*bundle.Concept, outputDir, label string, opts harvester.WriteOptions) error {
+	summary, err := harvester.WriteConceptsWithOptions(concepts, outputDir, opts)
+	if err != nil {
+		return fmt.Errorf("failed to write concepts: %w", err)
+	}
+	printHarvestWriteSummary(os.Stdout, summary, outputDir, label)
+	return nil
+}
+
+func printHarvestWriteSummary(w io.Writer, summary *harvester.WriteSummary, outputDir, label string) {
+	if summary.DryRun {
+		fmt.Fprintf(w, "[DRY RUN] Previewing %d %s concept(s) for %q (no files modified):\n", len(summary.Actions), label, outputDir)
+		for _, act := range summary.Actions {
+			verb := strings.ToUpper(string(act.Action))
+			verifiedNote := ""
+			if act.Verified {
+				verifiedNote = " [verified: contains trust attestations]"
+			}
+			fmt.Fprintf(w, "  [DRY RUN] %s %s%s\n", verb, act.RelPath, verifiedNote)
+		}
+		fmt.Fprintf(w, "[DRY RUN] Summary: %d would create, %d would skip, %d would overwrite\n",
+			summary.Created, summary.Skipped, summary.Overwritten)
+		if summary.VerifiedSkipped > 0 {
+			fmt.Fprintf(w, "Protected %d existing file(s) with verified: attestations.\n", summary.VerifiedSkipped)
+		}
+		if summary.VerifiedOverwritten > 0 {
+			fmt.Fprintf(w, "Warning: %d existing file(s) with verified: attestations would be overwritten.\n", summary.VerifiedOverwritten)
+		}
+		if summary.Skipped > 0 {
+			fmt.Fprintf(w, "Hint: Pass --force to overwrite existing files, or re-run without --dry-run to create missing files.\n")
+		}
+		return
+	}
+
+	if summary.Skipped > 0 {
+		fmt.Fprintf(w, "Skipped %d existing concept file(s):\n", summary.Skipped)
+		for _, act := range summary.Actions {
+			if act.Action != harvester.WriteActionSkip {
+				continue
+			}
+			verifiedNote := ""
+			if act.Verified {
+				verifiedNote = " [verified: contains trust attestations]"
+			}
+			fmt.Fprintf(w, "  - %s%s\n", act.RelPath, verifiedNote)
+		}
+		if summary.VerifiedSkipped > 0 {
+			fmt.Fprintf(w, "Protected %d existing file(s) with verified: attestations.\n", summary.VerifiedSkipped)
+		}
+		fmt.Fprintf(w, "Hint: Pass --force to overwrite existing files, or --dry-run to preview changes.\n")
+	}
+
+	if summary.VerifiedOverwritten > 0 {
+		fmt.Fprintf(w, "Note: Overwrote %d existing file(s) containing verified: attestations.\n", summary.VerifiedOverwritten)
+	}
+
+	if summary.Skipped > 0 || summary.Overwritten > 0 {
+		fmt.Fprintf(w, "Harvested %d %s concepts into %q (%d created, %d overwritten, %d skipped).\n",
+			len(summary.Actions), label, outputDir, summary.Created, summary.Overwritten, summary.Skipped)
+	} else {
+		fmt.Fprintf(w, "Successfully harvested %d %s concepts into %q!\n", len(summary.Actions), label, outputDir)
+	}
+}
 
 func printHarvestUsage() {
 	fmt.Println("Usage: okf harvest <type> [flags]")
@@ -66,6 +138,7 @@ func runHarvestDB(args []string) error {
 	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
 	aiModel := fs.String("model", "gemini-2.5-flash", "Gemini model to use for curation")
 	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
+	dryRun, force := addHarvestWriteFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -135,12 +208,10 @@ func runHarvestDB(args []string) error {
 		}
 	}
 
-	if err := harvester.WriteConcepts(concepts, *output); err != nil {
-		return fmt.Errorf("failed to write concepts: %w", err)
-	}
-
-	fmt.Printf("Successfully harvested %d database table concepts into %q!\n", len(concepts), *output)
-	return nil
+	return writeAndReportHarvest(concepts, *output, "database table", harvester.WriteOptions{
+		DryRun: *dryRun,
+		Force:  *force,
+	})
 }
 
 func runHarvestOpenAPI(args []string) error {
@@ -150,6 +221,7 @@ func runHarvestOpenAPI(args []string) error {
 	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
 	aiModel := fs.String("model", "gemini-2.5-flash", "Gemini model to use for curation")
 	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
+	dryRun, force := addHarvestWriteFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -172,12 +244,10 @@ func runHarvestOpenAPI(args []string) error {
 		}
 	}
 
-	if err := harvester.WriteConcepts(concepts, *output); err != nil {
-		return fmt.Errorf("failed to write concepts: %w", err)
-	}
-
-	fmt.Printf("Successfully harvested %d API Endpoint concepts into %q!\n", len(concepts), *output)
-	return nil
+	return writeAndReportHarvest(concepts, *output, "API Endpoint", harvester.WriteOptions{
+		DryRun: *dryRun,
+		Force:  *force,
+	})
 }
 
 func runHarvestProto(args []string) error {
@@ -187,6 +257,7 @@ func runHarvestProto(args []string) error {
 	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
 	aiModel := fs.String("model", "gemini-2.5-flash", "Gemini model to use for curation")
 	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
+	dryRun, force := addHarvestWriteFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -209,12 +280,10 @@ func runHarvestProto(args []string) error {
 		}
 	}
 
-	if err := harvester.WriteConcepts(concepts, *output); err != nil {
-		return fmt.Errorf("failed to write concepts: %w", err)
-	}
-
-	fmt.Printf("Successfully harvested %d Protobuf concepts into %q!\n", len(concepts), *output)
-	return nil
+	return writeAndReportHarvest(concepts, *output, "Protobuf", harvester.WriteOptions{
+		DryRun: *dryRun,
+		Force:  *force,
+	})
 }
 
 func runHarvestGit(args []string) error {
@@ -224,6 +293,7 @@ func runHarvestGit(args []string) error {
 	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
 	aiModel := fs.String("model", "gemini-2.5-flash", "Gemini model to use for curation")
 	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
+	dryRun, force := addHarvestWriteFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -261,12 +331,10 @@ func runHarvestGit(args []string) error {
 		}
 	}
 
-	if err := harvester.WriteConcepts(concepts, *output); err != nil {
-		return fmt.Errorf("failed to write concepts: %w", err)
-	}
-
-	fmt.Printf("Successfully harvested %d Git concepts into %q!\n", len(concepts), *output)
-	return nil
+	return writeAndReportHarvest(concepts, *output, "Git", harvester.WriteOptions{
+		DryRun: *dryRun,
+		Force:  *force,
+	})
 }
 
 func runHarvestWeb(args []string) error {
@@ -276,6 +344,7 @@ func runHarvestWeb(args []string) error {
 	output := fs.String("output", "concepts", "Output directory for generated concepts")
 	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to extract structured metadata frontmatter")
 	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
+	dryRun, force := addHarvestWriteFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -307,10 +376,8 @@ func runHarvestWeb(args []string) error {
 		return fmt.Errorf("harvesting website failed: %w", err)
 	}
 
-	if err := harvester.WriteConcepts(concepts, *output); err != nil {
-		return fmt.Errorf("failed to write concepts: %w", err)
-	}
-
-	fmt.Printf("Successfully harvested %d Web concepts into %q!\n", len(concepts), *output)
-	return nil
+	return writeAndReportHarvest(concepts, *output, "Web", harvester.WriteOptions{
+		DryRun: *dryRun,
+		Force:  *force,
+	})
 }

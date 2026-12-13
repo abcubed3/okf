@@ -33,6 +33,10 @@ type ConceptNode struct {
 
 	mdOnce   sync.Once
 	mdCached string
+
+	tokenCacheMu sync.RWMutex
+	xmlTokens    map[string]int
+	mdTokens     map[string]int
 }
 
 // ConceptGraph represents the entire graph of concepts and their relationships.

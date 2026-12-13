@@ -36,7 +36,7 @@ Package `harvester` extracts structured Open Knowledge Format (OKF) concepts (`*
 - `[harvester.go:WriteConcepts]` — Mutates `Frontmatter.Generated` and `Frontmatter.Status` in place on input `*bundle.Concept` pointers when unset, creates directories on disk (`0755`), and concurrently writes/overwrites `.md` files (`0644`) via `errgroup.Group`.
 - `[db.go:DBHarvester.Harvest]`, `[db_bigquery.go:BigQueryProvider.GetTables]`, `[db_mysql.go:MySQLProvider.GetTables]`, `[db_postgres.go:PostgresProvider.GetTables]`, `[db_spanner.go:SpannerProvider.GetTables]` — Executes outbound BigQuery API RPCs or SQL metadata queries against `information_schema` / `pg_catalog` via `*bigquery.Client` or `*sql.DB`.
 - `[git_harvester.go:GitHarvester.Harvest]`, `[openapi.go:OpenAPIHarvester.Harvest]`, `[protobuf.go:ProtobufHarvester.Harvest]` — Reads local Git object stores (`git.PlainOpen`), OpenAPI spec files (`os.ReadFile`, `openapi3.NewLoader().LoadFromFile`), and `.proto` source trees (`filepath.Walk`, `protocompile.SourceResolver`) from disk.
-- `[llm.go:NewLLMClassifier]` & `[llm.go:LLMClassifier.Classify]` — Initializes a `genai.Client` connection and issues outbound network requests to the Google Gemini API (`gemini-1.5-flash`).
+- `[llm.go:NewLLMClassifier]` & `[llm.go:LLMClassifier.Classify]` — Initializes a `google.golang.org/genai` client (`*genai.Client`) and issues outbound HTTP requests to the Google Gemini API (`gemini-1.5-flash`).
 - `[web.go:WebHarvester.Harvest]` — Issues concurrent outbound HTTP/HTTPS requests via `colly.Collector`, optionally calls `LLMClassifier.Classify`, and prints crawl status and errors to stdout via `fmt.Printf`.
 
 ## Verification

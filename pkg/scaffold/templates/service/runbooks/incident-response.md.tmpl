@@ -1,0 +1,29 @@
+---
+type: "Runbook"
+title: "Incident Response Runbook"
+description: "Operational triage, mitigation, and escalation procedures for production service incidents."
+status: "stable"
+stale_after: {{yamlQuote .StaleAfter}}
+tags: ["runbook", "operations", "oncall"]
+sources:
+  - id: "oncall-handbook"
+    resource: "https://docs.example.com/operations/oncall"
+    title: "Production On-Call Handbook"
+    last_modified: {{yamlQuote .GeneratedAt}}
+generated:
+  by: "okf-init/v0.3"
+  at: {{yamlQuote .GeneratedAt}}
+---
+
+# Incident Response Runbook
+
+Use this runbook when alerts fire for the [Orders API](../apis/orders.md) or dependent workers.[^oncall-handbook]
+
+## Triage Checklist
+
+1. Confirm alert scope and customer impact in dashboards.
+2. Check recent deployments and feature flag changes.
+3. Roll back or shed load if error budget burn exceeds threshold.
+4. Record timeline and remediation in the incident channel.
+
+[^oncall-handbook]: Production On-Call Handbook

@@ -20,7 +20,7 @@
 
 **OKF-go** is the fast, single-binary CLI and Go library for the **[Open Knowledge Format (OKF)](https://okf.md)**—an open specification for storing schemas, metrics, APIs, and runbooks as plain Markdown files with YAML frontmatter.
 
-Instead of scattering context across wikis, SQL catalogs, and ad-hoc prompts, you maintain a Git-friendly directory of Markdown concepts that OKF-go can **harvest**, **validate**, **assemble within token budgets**, and **serve directly to AI agents**.
+Instead of scattering context across wikis, SQL catalogs, and ad-hoc prompts, you maintain a Git-friendly directory of Markdown concepts that OKF-go can **harvest**, **validate**, **assemble within BPE token budgets**, and **serve directly to AI agents**.
 
 ## Why OKF-go?
 
@@ -66,10 +66,16 @@ Pre-built binaries for macOS, Linux, and Windows are also available on [GitHub R
 
 ## Quickstart
 
-**1. Harvest existing schemas (or write Markdown files by hand):**
+**1. Initialize a starter bundle (or harvest existing schemas):**
 
 ```bash
-# Extract tables and relationships from Postgres into ./knowledge
+# Scaffold a conforming OKF v0.3 starter bundle in ./knowledge
+okf init ./knowledge
+
+# Or use a domain template with sync config and .gitignore
+okf init ./knowledge --template analytics --with-config --with-gitignore
+
+# Or extract tables and relationships from Postgres into ./knowledge
 okf harvest db \
   --driver postgres \
   --conn "postgresql://postgres:password@localhost:5432/app_db?sslmode=disable" \
@@ -95,9 +101,13 @@ okf skill export --bundle ./knowledge --output .agents/skills/domain/SKILL.md --
 okf ask "Which tables store active customer subscriptions?" --bundle ./knowledge
 ```
 
-**4. Build an interactive HTML documentation portal:**
+**4. Preview or build an interactive HTML documentation portal:**
 
 ```bash
+# Preview locally with live reload (opens http://127.0.0.1:8080/)
+okf doc serve --bundle ./knowledge
+
+# Or build static HTML files for hosting
 okf doc --bundle ./knowledge --output ./portal
 ```
 
@@ -223,9 +233,25 @@ See [`./pkg/README.md`](./pkg/README.md) for the complete SDK guide (including `
 
 ## Common Integrations
 
-### MCP Server (Claude Desktop, Cursor, Antigravity)
+### MCP Server (Claude Code, Claude Desktop, Cursor, Antigravity)
 
-Expose search, bounded graph context assembly, skill export, and grounded Q&A to any MCP client:
+Configure both the official OKF Agent Skill and the `okf mcp` server in one command:
+
+```bash
+# Install skills and register MCP for Claude Code and Cursor in the current workspace
+okf agent setup --agent claude,cursor --bundle ./knowledge
+
+# Register a local bundle in Claude Desktop's OS config file
+okf agent setup --agent claude-desktop --bundle ./knowledge
+
+# Preview changes safely without modifying any files
+okf agent setup --agent auto --bundle ./knowledge --dry-run
+
+# Connect to a hosted OKF Hub bundle via the remote stdio bridge
+okf agent setup --agent claude --remote --bundle acme/core
+```
+
+Or configure any MCP client manually by adding `okf-knowledge` to its JSON config:
 
 ```json
 {
@@ -268,11 +294,12 @@ Run `okf <command> --help` for full flag details.
 | `okf lint [path]`                                   | Validate frontmatter, links, and OKF v0.3 rules (`--strict`, `--migrate-v03`)    |
 | `okf inspect [flags] [path]`                        | Output JSON bundle summary metrics or filter concepts (`--filter`, Intersection) |
 | `okf harvest <source>`                              | Extract concepts from `db`, `openapi`, `proto`, `git`, or `web` (`--ai-enrich`)  |
-| `okf assemble <id>`                                 | Assemble related concepts via BFS within a character budget (`--max-chars`)      |
+| `okf assemble <id>`                                 | Assemble related concepts via BFS within token/char budgets (`--max-tokens`, `--token-encoding`, `--max-chars`, `-o`/`--output`, `--copy`) |
 | `okf mcp`                                           | Start the Model Context Protocol server over `stdio` or `http`                   |
+| `okf agent setup`                                   | Install OKF Agent Skills and register `okf mcp` for supported AI coding agents   |
 | `okf skill <install\|export>`                       | Install the official OKF agent skill or compile a bundle into `SKILL.md`         |
 | `okf ask "<question>"`                              | Answer questions grounded in verified bundle concepts using Gemini               |
-| `okf doc`                                           | Compile a bundle into a searchable static HTML portal with link graphs           |
+| `okf doc [serve]`                                   | Compile a bundle into a static HTML portal or preview locally with live reload   |
 | `okf lsp`                                           | Run the Language Server Protocol daemon for real-time IDE diagnostics            |
 | `okf export <jsonld\|skill>`                        | Export a bundle to Schema.org JSON-LD or Agent Skill format                      |
 | `okf diff <a> <b>` / `merge`                        | Compare two bundles for drift or merge them (`union`, `ours`, `theirs`)          |

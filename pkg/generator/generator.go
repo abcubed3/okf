@@ -240,7 +240,13 @@ func Generate(bundlePath, outputPath string) error {
 		return fmt.Errorf("failed to serialize bundle to JSON: %w", err)
 	}
 
-	// 6. Write individual concept JSON files concurrently
+	// 6. Copy non-markdown assets from bundle source before writing generated files
+	// so freshly generated concept JSONs and viz.html cannot be overwritten by stale bundle files.
+	if err := copyAssets(bundleRoot, outputPath); err != nil {
+		return fmt.Errorf("failed to copy assets: %w", err)
+	}
+
+	// 7. Write individual concept JSON files concurrently
 	var g errgroup.Group
 	for id, c := range b.Concepts {
 		if c.ParseError != "" {
@@ -297,11 +303,6 @@ func Generate(bundlePath, outputPath string) error {
 	}
 	if err := g.Wait(); err != nil {
 		return fmt.Errorf("failed to write concept files: %w", err)
-	}
-
-	// 7. Copy non-markdown assets from bundle source
-	if err := copyAssets(bundleRoot, outputPath); err != nil {
-		return fmt.Errorf("failed to copy assets: %w", err)
 	}
 
 	// 8. Render viz.html using html/template (XSS-safe)
