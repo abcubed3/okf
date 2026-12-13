@@ -860,3 +860,34 @@ func TestConceptResolvedQuery_NonAttestationIgnored(t *testing.T) {
 		t.Errorf("ResolvedQuery(%q) for Attested Computation = %q, want %q", dir, q, "SELECT 42;")
 	}
 }
+
+func TestConceptType(t *testing.T) {
+	var nilConcept *bundle.Concept
+	if got := nilConcept.Type(); got != "" {
+		t.Errorf("nil Concept.Type() = %q, want empty", got)
+	}
+
+	empty := &bundle.Concept{}
+	if got := empty.Type(); got != "" {
+		t.Errorf("empty Concept.Type() = %q, want empty", got)
+	}
+
+	programmatic := &bundle.Concept{
+		Frontmatter: bundle.Frontmatter{
+			Type: bundle.AttestedComputationType,
+		},
+	}
+	if got := programmatic.Type(); got != bundle.AttestedComputationType {
+		t.Errorf("programmatic Concept.Type() = %q, want %q", got, bundle.AttestedComputationType)
+	}
+
+	parsed := &bundle.Concept{
+		HasFrontmatter: true,
+		Frontmatter: bundle.Frontmatter{
+			Type: "Metric",
+		},
+	}
+	if got := parsed.Type(); got != "Metric" {
+		t.Errorf("parsed Concept.Type() = %q, want %q", got, "Metric")
+	}
+}
