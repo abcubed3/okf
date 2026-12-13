@@ -3,9 +3,9 @@
 package assembly
 
 import (
-	"bytes"
 	"encoding/xml"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/abcubed3/okf/pkg/bundle"
@@ -92,16 +92,16 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 	var nodes []NodeStat
 	charCount := 0
 	tokenCount := 0
+	isMarkdown := strings.ToLower(opts.Format) == "markdown"
 
 	for head < len(queue) {
 		item := queue[head]
 		head++
 
 		node := g.Nodes[item.id]
-		concept := node.Concept
 
-		// Format concept content once and cache it to avoid dual marshaling/formatting
-		conceptContent := formatSingleConcept(concept, opts.Format)
+		// Format concept content lazily and reuse cached output on repeated calls
+		conceptContent := node.formattedContent(isMarkdown)
 		conceptLen := len(conceptContent)
 		conceptTokens := conceptLen / 4 // Simple heuristic: 1 token ~ 4 characters
 
@@ -148,11 +148,12 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 	}
 
 	// Assemble pre-formatted texts
-	var buf bytes.Buffer
-	isMarkdown := strings.ToLower(opts.Format) == "markdown"
-
+	var buf strings.Builder
 	if !isMarkdown {
+		buf.Grow(charCount + len("<context>\n</context>\n"))
 		buf.WriteString("<context>\n")
+	} else {
+		buf.Grow(charCount)
 	}
 
 	for _, text := range formattedTexts {
@@ -171,64 +172,103 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 	}, nil
 }
 
-// formatSingleConcept serializes a single Concept into markdown or XML.
-func formatSingleConcept(c *bundle.Concept, format string) string {
-	fmBytes, err := yaml.Marshal(c.Frontmatter)
-	var fmStr string
-	if err != nil {
-		fmStr = fmt.Sprintf("error marshaling metadata: %v", err)
-	} else {
-		fmStr = string(fmBytes)
-	}
+// frontmatterYAML lazily marshals and caches the concept's YAML frontmatter.
+func (n *ConceptNode) frontmatterYAML() string {
+	n.yamlOnce.Do(func() {
+		fmBytes, err := yaml.Marshal(n.Concept.Frontmatter)
+		if err != nil {
+			n.yamlFrontmatter = fmt.Sprintf("error marshaling metadata: %v", err)
+			return
+		}
+		n.yamlFrontmatter = string(fmBytes)
+	})
+	return n.yamlFrontmatter
+}
 
-	if strings.ToLower(format) == "markdown" {
-		var buf bytes.Buffer
-		buf.WriteString(fmt.Sprintf("# Concept: %s\n", c.ID))
-		if c.Frontmatter.Type != "" {
-			buf.WriteString(fmt.Sprintf("- **Type:** %s\n", c.Frontmatter.Type))
-		}
-		if c.Frontmatter.Title != "" {
-			buf.WriteString(fmt.Sprintf("- **Title:** %s\n", c.Frontmatter.Title))
-		}
-		if c.Frontmatter.Desc != "" {
-			buf.WriteString(fmt.Sprintf("- **Description:** %s\n", c.Frontmatter.Desc))
-		}
-		buf.WriteString("\n## Metadata\n```yaml\n")
-		buf.WriteString(fmStr)
-		buf.WriteString("```\n\n## Body\n")
-		buf.WriteString(c.Body)
-		buf.WriteString("\n\n---\n")
-		return buf.String()
+// formattedContent lazily renders and caches the concept in Markdown or XML format.
+func (n *ConceptNode) formattedContent(isMarkdown bool) string {
+	if isMarkdown {
+		n.mdOnce.Do(func() {
+			n.mdCached = formatConceptMarkdown(n.Concept, n.frontmatterYAML())
+		})
+		return n.mdCached
 	}
+	n.xmlOnce.Do(func() {
+		n.xmlCached = formatConceptXML(n.Concept, n.frontmatterYAML())
+	})
+	return n.xmlCached
+}
 
-	// Default to XML format
-	var buf bytes.Buffer
-	buf.WriteString(fmt.Sprintf("<concept id=%q>\n", c.ID))
+// formatConceptMarkdown serializes a single Concept into Markdown.
+func formatConceptMarkdown(c *bundle.Concept, fmStr string) string {
+	var buf strings.Builder
+	buf.WriteString("# Concept: ")
+	buf.WriteString(c.ID)
+	buf.WriteByte('\n')
 	if c.Frontmatter.Type != "" {
-		buf.WriteString(fmt.Sprintf("  <type>%s</type>\n", escapeXML(c.Frontmatter.Type)))
+		buf.WriteString("- **Type:** ")
+		buf.WriteString(c.Frontmatter.Type)
+		buf.WriteByte('\n')
 	}
 	if c.Frontmatter.Title != "" {
-		buf.WriteString(fmt.Sprintf("  <title>%s</title>\n", escapeXML(c.Frontmatter.Title)))
+		buf.WriteString("- **Title:** ")
+		buf.WriteString(c.Frontmatter.Title)
+		buf.WriteByte('\n')
 	}
 	if c.Frontmatter.Desc != "" {
-		buf.WriteString(fmt.Sprintf("  <description>%s</description>\n", escapeXML(c.Frontmatter.Desc)))
+		buf.WriteString("- **Description:** ")
+		buf.WriteString(c.Frontmatter.Desc)
+		buf.WriteByte('\n')
 	}
-	buf.WriteString("  <metadata>\n")
-	// Indent metadata lines
-	for _, line := range strings.Split(strings.TrimSpace(fmStr), "\n") {
-		buf.WriteString(fmt.Sprintf("    %s\n", line))
-	}
-	buf.WriteString("  </metadata>\n")
-	buf.WriteString("  <body>\n")
-	buf.WriteString(escapeXML(c.Body))
-	buf.WriteString("\n  </body>\n")
-	buf.WriteString("</concept>\n")
+	buf.WriteString("\n## Metadata\n```yaml\n")
+	buf.WriteString(fmStr)
+	buf.WriteString("```\n\n## Body\n")
+	buf.WriteString(c.Body)
+	buf.WriteString("\n\n---\n")
 	return buf.String()
 }
 
-// escapeXML escapes standard XML special characters using the standard library.
-func escapeXML(s string) string {
-	var buf bytes.Buffer
-	xml.EscapeText(&buf, []byte(s))
+// formatConceptXML serializes a single Concept into XML with direct escaping into one builder.
+func formatConceptXML(c *bundle.Concept, fmStr string) string {
+	var buf strings.Builder
+	buf.WriteString("<concept id=")
+	var quoteBuf [64]byte
+	buf.Write(strconv.AppendQuote(quoteBuf[:0], c.ID))
+	buf.WriteString(">\n")
+	if c.Frontmatter.Type != "" {
+		buf.WriteString("  <type>")
+		_ = xml.EscapeText(&buf, []byte(c.Frontmatter.Type))
+		buf.WriteString("</type>\n")
+	}
+	if c.Frontmatter.Title != "" {
+		buf.WriteString("  <title>")
+		_ = xml.EscapeText(&buf, []byte(c.Frontmatter.Title))
+		buf.WriteString("</title>\n")
+	}
+	if c.Frontmatter.Desc != "" {
+		buf.WriteString("  <description>")
+		_ = xml.EscapeText(&buf, []byte(c.Frontmatter.Desc))
+		buf.WriteString("</description>\n")
+	}
+	buf.WriteString("  <metadata>\n")
+	// Indent metadata lines without allocating a split slice
+	trimmedFM := strings.TrimSpace(fmStr)
+	for {
+		idx := strings.IndexByte(trimmedFM, '\n')
+		buf.WriteString("    ")
+		if idx < 0 {
+			buf.WriteString(trimmedFM)
+			buf.WriteByte('\n')
+			break
+		}
+		buf.WriteString(trimmedFM[:idx])
+		buf.WriteByte('\n')
+		trimmedFM = trimmedFM[idx+1:]
+	}
+	buf.WriteString("  </metadata>\n")
+	buf.WriteString("  <body>\n")
+	_ = xml.EscapeText(&buf, []byte(c.Body))
+	buf.WriteString("\n  </body>\n")
+	buf.WriteString("</concept>\n")
 	return buf.String()
 }
