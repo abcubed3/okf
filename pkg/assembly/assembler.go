@@ -24,13 +24,18 @@ const (
 	DirectionBidirectional Direction = "bidirectional"
 )
 
+const (
+	xmlOpenWrapper  = "<context>\n"
+	xmlCloseWrapper = "</context>\n"
+)
+
 // AssemblyOptions defines parameters for assembling context.
 type AssemblyOptions struct {
 	// MaxDepth specifies the maximum link distance to traverse from the start concept.
 	MaxDepth int
 	// MaxHops specifies the maximum number of superseded_by links to follow.
 	MaxHops int
-	// MaxTokens is the estimated token budget for the output. If exceeded, traversal stops.
+	// MaxTokens is the token budget for the output. If exceeded, traversal stops.
 	MaxTokens int
 	// MaxCharacters is the character budget for the output. If exceeded, traversal stops.
 	MaxCharacters int
@@ -38,6 +43,12 @@ type AssemblyOptions struct {
 	Direction Direction
 	// Format is the output syntax, either "xml" or "markdown".
 	Format string
+	// TokenEncoding selects a built-in tokenizer encoding ("o200k_base", "cl100k_base", or "heuristic").
+	// Empty defaults to "o200k_base". Ignored when TokenCounter is non-nil.
+	TokenEncoding string
+	// TokenCounter optionally injects a custom token counter implementation.
+	// When non-nil, it takes precedence over TokenEncoding.
+	TokenCounter TokenCounter
 }
 
 // DefaultOptions returns standard sensible options for context assembly.
@@ -49,6 +60,7 @@ func DefaultOptions() AssemblyOptions {
 		MaxCharacters: 16000,
 		Direction:     DirectionBidirectional,
 		Format:        "xml",
+		TokenEncoding: DefaultTokenEncoding,
 	}
 }
 
@@ -64,6 +76,7 @@ type AssemblyResult struct {
 	Context         string     `json:"context"`
 	TotalTokens     int        `json:"totalTokens"`
 	TotalCharacters int        `json:"totalCharacters"`
+	Encoding        string     `json:"encoding"`
 	Nodes           []NodeStat `json:"nodes"`
 }
 
@@ -73,6 +86,49 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 	_, exists := g.Nodes[startID]
 	if !exists {
 		return nil, fmt.Errorf("starting concept %q not found in graph", startID)
+	}
+
+	var counter TokenCounter
+	cacheTokensOnNode := false
+	if opts.TokenCounter != nil {
+		counter = opts.TokenCounter
+	} else {
+		var err error
+		counter, err = NewTokenCounter(opts.TokenEncoding)
+		if err != nil {
+			return nil, err
+		}
+		_, isBPE := counter.(*bpeTokenCounter)
+		cacheTokensOnNode = isBPE
+	}
+	encodingName := counter.Encoding()
+
+	isMarkdown := strings.ToLower(opts.Format) == "markdown"
+	wrapperTokens := 0
+	if !isMarkdown {
+		var err error
+		if bpe, ok := counter.(*bpeTokenCounter); ok {
+			wrapperTokens, err = bpe.cachedXMLWrapperTokens()
+		} else {
+			var openToks, closeToks int
+			openToks, err = counter.Count(xmlOpenWrapper)
+			if err == nil {
+				closeToks, err = counter.Count(xmlCloseWrapper)
+				wrapperTokens = openToks + closeToks
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("failed to count XML wrapper tokens: %w", err)
+		}
+		if opts.MaxTokens > 0 && wrapperTokens > opts.MaxTokens {
+			return &AssemblyResult{
+				Context:         "",
+				TotalTokens:     0,
+				TotalCharacters: 0,
+				Encoding:        encodingName,
+				Nodes:           nil,
+			}, nil
+		}
 	}
 
 	// Queue for BFS: contains concept ID and current depth
@@ -91,8 +147,7 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 	var formattedTexts []string
 	var nodes []NodeStat
 	charCount := 0
-	tokenCount := 0
-	isMarkdown := strings.ToLower(opts.Format) == "markdown"
+	tokenCount := wrapperTokens
 
 	for head < len(queue) {
 		item := queue[head]
@@ -103,7 +158,10 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 		// Format concept content lazily and reuse cached output on repeated calls
 		conceptContent := node.formattedContent(isMarkdown)
 		conceptLen := len(conceptContent)
-		conceptTokens := conceptLen / 4 // Simple heuristic: 1 token ~ 4 characters
+		conceptTokens, err := node.countTokens(isMarkdown, conceptContent, counter, cacheTokensOnNode)
+		if err != nil {
+			return nil, fmt.Errorf("failed to count tokens for concept %q: %w", item.id, err)
+		}
 
 		// Check if adding this concept exceeds budgets. If so, terminate early.
 		if opts.MaxCharacters > 0 && charCount+conceptLen > opts.MaxCharacters {
@@ -150,8 +208,8 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 	// Assemble pre-formatted texts
 	var buf strings.Builder
 	if !isMarkdown {
-		buf.Grow(charCount + len("<context>\n</context>\n"))
-		buf.WriteString("<context>\n")
+		buf.Grow(charCount + len(xmlOpenWrapper) + len(xmlCloseWrapper))
+		buf.WriteString(xmlOpenWrapper)
 	} else {
 		buf.Grow(charCount)
 	}
@@ -161,15 +219,58 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 	}
 
 	if !isMarkdown {
-		buf.WriteString("</context>\n")
+		buf.WriteString(xmlCloseWrapper)
 	}
 
 	return &AssemblyResult{
 		Context:         buf.String(),
 		TotalTokens:     tokenCount,
 		TotalCharacters: charCount,
+		Encoding:        encodingName,
 		Nodes:           nodes,
 	}, nil
+}
+
+// countTokens returns the token count for formatted concept content, caching results
+// on the ConceptNode for built-in BPE encodings so warm graph traversals avoid re-tokenizing.
+func (n *ConceptNode) countTokens(isMarkdown bool, content string, counter TokenCounter, useCache bool) (int, error) {
+	if !useCache {
+		return counter.Count(content)
+	}
+	enc := counter.Encoding()
+
+	n.tokenCacheMu.RLock()
+	var cached int
+	var ok bool
+	if isMarkdown {
+		cached, ok = n.mdTokens[enc]
+	} else {
+		cached, ok = n.xmlTokens[enc]
+	}
+	n.tokenCacheMu.RUnlock()
+	if ok {
+		return cached, nil
+	}
+
+	toks, err := counter.Count(content)
+	if err != nil {
+		return 0, err
+	}
+
+	n.tokenCacheMu.Lock()
+	if isMarkdown {
+		if n.mdTokens == nil {
+			n.mdTokens = make(map[string]int, 2)
+		}
+		n.mdTokens[enc] = toks
+	} else {
+		if n.xmlTokens == nil {
+			n.xmlTokens = make(map[string]int, 2)
+		}
+		n.xmlTokens[enc] = toks
+	}
+	n.tokenCacheMu.Unlock()
+	return toks, nil
 }
 
 // frontmatterYAML lazily marshals and caches the concept's YAML frontmatter.

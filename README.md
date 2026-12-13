@@ -20,7 +20,7 @@
 
 **OKF-go** is the fast, single-binary CLI and Go library for the **[Open Knowledge Format (OKF)](https://okf.md)**—an open specification for storing schemas, metrics, APIs, and runbooks as plain Markdown files with YAML frontmatter.
 
-Instead of scattering context across wikis, SQL catalogs, and ad-hoc prompts, you maintain a Git-friendly directory of Markdown concepts that OKF-go can **harvest**, **validate**, **assemble within token budgets**, and **serve directly to AI agents**.
+Instead of scattering context across wikis, SQL catalogs, and ad-hoc prompts, you maintain a Git-friendly directory of Markdown concepts that OKF-go can **harvest**, **validate**, **assemble within BPE token budgets**, and **serve directly to AI agents**.
 
 ## Why OKF-go?
 
@@ -268,7 +268,7 @@ Run `okf <command> --help` for full flag details.
 | `okf lint [path]`                                   | Validate frontmatter, links, and OKF v0.3 rules (`--strict`, `--migrate-v03`)    |
 | `okf inspect [flags] [path]`                        | Output JSON bundle summary metrics or filter concepts (`--filter`, Intersection) |
 | `okf harvest <source>`                              | Extract concepts from `db`, `openapi`, `proto`, `git`, or `web` (`--ai-enrich`)  |
-| `okf assemble <id>`                                 | Assemble related concepts via BFS within a character budget (`--max-chars`)      |
+| `okf assemble <id>`                                 | Assemble related concepts via BFS within token/char budgets (`--max-tokens`, `--token-encoding`, `--max-chars`, `-o`/`--output`, `--copy`) |
 | `okf mcp`                                           | Start the Model Context Protocol server over `stdio` or `http`                   |
 | `okf skill <install\|export>`                       | Install the official OKF agent skill or compile a bundle into `SKILL.md`         |
 | `okf ask "<question>"`                              | Answer questions grounded in verified bundle concepts using Gemini               |

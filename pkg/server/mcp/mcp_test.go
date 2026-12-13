@@ -341,6 +341,85 @@ func TestMCPServer_AssembleContext(t *testing.T) {
 		}
 	})
 
+	t.Run("with max_tokens and token_encoding", func(t *testing.T) {
+		for _, enc := range []string{"o200k_base", "cl100k_base", "heuristic"} {
+			result, err := session.CallTool(ctx, &sdk.CallToolParams{
+				Name: "assemble_context",
+				Arguments: map[string]any{
+					"id":             "tables/users",
+					"max_tokens":     float64(2000),
+					"token_encoding": enc,
+				},
+			})
+			if err != nil {
+				t.Fatalf("assemble_context(%s) failed: %v", enc, err)
+			}
+			if result.IsError {
+				t.Fatalf("assemble_context(%s) returned error: %v", enc, result.Content)
+			}
+			rawJSON, err := json.Marshal(result.StructuredContent)
+			if err != nil {
+				t.Fatalf("marshal structured content: %v", err)
+			}
+			var parsed AssembleContextResult
+			if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+				t.Fatalf("unmarshal AssembleContextResult: %v", err)
+			}
+			if parsed.Encoding != enc {
+				t.Errorf("encoding = %q, want %q", parsed.Encoding, enc)
+			}
+			if parsed.TotalTokens <= 0 || parsed.TotalTokens > 2000 {
+				t.Errorf("%s: totalTokens = %d, want in (0, 2000]", enc, parsed.TotalTokens)
+			}
+		}
+	})
+
+	t.Run("max_tokens server cap clamping", func(t *testing.T) {
+		result, err := session.CallTool(ctx, &sdk.CallToolParams{
+			Name: "assemble_context",
+			Arguments: map[string]any{
+				"id":         "tables/users",
+				"max_tokens": float64(999999),
+			},
+		})
+		if err != nil {
+			t.Fatalf("assemble_context with huge max_tokens failed: %v", err)
+		}
+		if result.IsError {
+			t.Fatalf("assemble_context with huge max_tokens returned error: %v", result.Content)
+		}
+		rawJSON, err := json.Marshal(result.StructuredContent)
+		if err != nil {
+			t.Fatalf("marshal structured content: %v", err)
+		}
+		var parsed AssembleContextResult
+		if err := json.Unmarshal(rawJSON, &parsed); err != nil {
+			t.Fatalf("unmarshal AssembleContextResult: %v", err)
+		}
+		if parsed.Encoding != "o200k_base" {
+			t.Errorf("default encoding = %q, want o200k_base", parsed.Encoding)
+		}
+		if parsed.TotalTokens > maxServerTokens {
+			t.Errorf("totalTokens = %d exceeds maxServerTokens (%d)", parsed.TotalTokens, maxServerTokens)
+		}
+	})
+
+	t.Run("unknown token_encoding returns error", func(t *testing.T) {
+		result, err := session.CallTool(ctx, &sdk.CallToolParams{
+			Name: "assemble_context",
+			Arguments: map[string]any{
+				"id":             "tables/users",
+				"token_encoding": "invalid_encoding",
+			},
+		})
+		if err != nil {
+			return // protocol error is acceptable
+		}
+		if !result.IsError {
+			t.Errorf("expected IsError=true for unknown token_encoding")
+		}
+	})
+
 	t.Run("nonexistent start concept", func(t *testing.T) {
 		result, err := session.CallTool(ctx, &sdk.CallToolParams{
 			Name: "assemble_context",
