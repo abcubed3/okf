@@ -40,6 +40,8 @@ type Server struct {
 	graph *assembly.ConceptGraph
 	// searchTexts caches the lowercase full text for each concept to speed up searches.
 	searchTexts map[string]string
+	// askBundle executes grounded Q&A against a bundle snapshot; defaults to ai.AskBundle when nil.
+	askBundle func(ctx context.Context, b *bundle.Bundle, query string, opts ai.AskOptions) (*ai.AskResult, error)
 }
 
 // NewMCPServer parses the OKF bundle and initializes the MCP Server.
@@ -844,7 +846,12 @@ type AskKnowledgeBaseResult struct {
 // handleAskKnowledgeBase performs grounded Q&A over the OKF knowledge graph.
 func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRequest, args AskKnowledgeBaseArgs) (*sdk.CallToolResult, AskKnowledgeBaseResult, error) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	b := s.bundle
+	askFn := s.askBundle
+	s.mu.RUnlock()
+	if askFn == nil {
+		askFn = ai.AskBundle
+	}
 
 	seed := ""
 	if args.SeedConcept != nil {
@@ -866,7 +873,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		SeedConcept: seed,
 	}
 
-	res, err := ai.AskBundle(ctx, s.bundle, args.Query, opts)
+	res, err := askFn(ctx, b, args.Query, opts)
 	if err != nil {
 		return nil, AskKnowledgeBaseResult{}, err
 	}

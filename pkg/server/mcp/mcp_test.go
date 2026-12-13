@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/abcubed3/okf/pkg/ai"
+	"github.com/abcubed3/okf/pkg/bundle"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -487,5 +491,119 @@ func TestMCPServer_AskKnowledgeBase(t *testing.T) {
 	}
 	if strings.Contains(out.Answer, "GEMINI_API_KEY") {
 		t.Errorf("expected StructuredContent answer not to contain GEMINI_API_KEY hint, got: %s", out.Answer)
+	}
+}
+
+func TestMCPServer_AskKnowledgeBaseDoesNotBlockReloadOrReaders(t *testing.T) {
+	srv, err := NewMCPServer("../../../testdata/bundles/sample")
+	if err != nil {
+		t.Fatalf("failed to create server: %v", err)
+	}
+
+	initialBundle := srv.bundle
+
+	started := make(chan *bundle.Bundle, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() {
+		releaseOnce.Do(func() {
+			close(release)
+		})
+	}
+	defer unblock()
+
+	srv.askBundle = func(ctx context.Context, b *bundle.Bundle, query string, opts ai.AskOptions) (*ai.AskResult, error) {
+		started <- b
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return &ai.AskResult{
+			Query:              query,
+			Answer:             "stubbed answer",
+			SeedConcept:        "tables/users",
+			ReferencedConcepts: []string{"tables/users"},
+		}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	type askOutcome struct {
+		res AskKnowledgeBaseResult
+		err error
+	}
+	askDone := make(chan askOutcome, 1)
+	go func() {
+		_, out, err := srv.handleAskKnowledgeBase(ctx, nil, AskKnowledgeBaseArgs{
+			Query: "Where are users stored?",
+		})
+		askDone <- askOutcome{res: out, err: err}
+	}()
+
+	var seenBundle *bundle.Bundle
+	select {
+	case seenBundle = <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for ask_knowledge_base stub to start")
+	}
+
+	reloadDone := make(chan struct{})
+	go func() {
+		srv.reloadBundle()
+		close(reloadDone)
+	}()
+
+	select {
+	case <-reloadDone:
+	case <-time.After(1 * time.Second):
+		t.Fatal("reloadBundle blocked while ask_knowledge_base was in flight")
+	}
+
+	type listOutcome struct {
+		res ListConceptsResult
+		err error
+	}
+	listDone := make(chan listOutcome, 1)
+	go func() {
+		_, out, err := srv.handleListConcepts(ctx, nil, ListConceptsArgs{})
+		listDone <- listOutcome{res: out, err: err}
+	}()
+
+	select {
+	case out := <-listDone:
+		if out.err != nil {
+			t.Fatalf("handleListConcepts failed: %v", out.err)
+		}
+		if len(out.res.Concepts) == 0 {
+			t.Fatal("expected non-empty concepts from handleListConcepts")
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatal("handleListConcepts blocked while ask_knowledge_base was in flight")
+	}
+
+	unblock()
+
+	select {
+	case out := <-askDone:
+		if out.err != nil {
+			t.Fatalf("handleAskKnowledgeBase failed: %v", out.err)
+		}
+		if out.res.Answer != "stubbed answer" {
+			t.Errorf("expected stubbed answer, got %q", out.res.Answer)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for handleAskKnowledgeBase to finish after unblocking stub")
+	}
+
+	if seenBundle != initialBundle {
+		t.Errorf("expected askBundle to receive initial bundle snapshot")
+	}
+	srv.mu.RLock()
+	reloadedBundle := srv.bundle
+	srv.mu.RUnlock()
+	if reloadedBundle == initialBundle {
+		t.Errorf("expected reloadBundle to swap server bundle pointer")
 	}
 }
