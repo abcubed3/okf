@@ -46,6 +46,10 @@
   --neutral:          #334155;
   --neutral-bg:       #e2e8f0;
   --neutral-border:   #cbd5e1;
+
+  --focus-ring-color:  var(--accent);
+  --focus-ring-width:  2px;
+  --focus-ring-offset: 2px;
 }
 
 html.dark {
@@ -83,6 +87,10 @@ html.dark {
   --neutral:          #e2e8f0;
   --neutral-bg:       #334155;
   --neutral-border:   #475569;
+
+  --focus-ring-color:  var(--accent);
+  --focus-ring-width:  2px;
+  --focus-ring-offset: 2px;
 }
 
 /* Shared semantic trust & freshness badge styles */

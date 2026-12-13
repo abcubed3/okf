@@ -41,30 +41,12 @@ const HTMLTemplate = `<!DOCTYPE html>
         :root {
             --sidebar-w: 260px;
 
-            /* Type colors — matches viz.html palette */
-            --c-dataset:   #8b5cf6;
-            --c-table:     #3b82f6;
-            --c-metric:    #10b981;
-            --c-reference: #10b981;
-            --c-playbook:  #f59e0b;
-            --c-default:   #94a3b8;
-
             --focus-ring-color:  var(--accent);
             --focus-ring-width:  2px;
             --focus-ring-offset: 2px;
         }
 
         html.dark {
-            --bg:        #0f172a;
-            --surface:   #1e293b;
-            --border:    #334155;
-            --text:      #f1f5f9;
-            --muted:     #94a3b8;
-            --accent:    #60a5fa;
-            --accent-bg: #1e3a5f;
-            --code-bg:   #0f172a;
-            --shadow:    0 1px 3px rgba(0,0,0,0.4);
-
             --focus-ring-color:  var(--accent);
             --focus-ring-width:  2px;
             --focus-ring-offset: 2px;

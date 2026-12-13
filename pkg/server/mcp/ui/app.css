@@ -6,37 +6,6 @@
 
 :root {
   --sidebar-w: 256px;
-
-  --c-dataset:   #8b5cf6;
-  --c-table:     #3b82f6;
-  --c-metric:    #10b981;
-  --c-reference: #10b981;
-  --c-playbook:  #f59e0b;
-  --c-default:   #94a3b8;
-
-  --ok:      #10b981;
-  --warn:    #d97706;
-  --danger:  #dc2626;
-
-  --focus-ring-color:  var(--accent);
-  --focus-ring-width:  2px;
-  --focus-ring-offset: 2px;
-}
-
-html.dark {
-  --bg:        var(--color-background-primary, #0f172a);
-  --surface:   var(--color-background-secondary, #1e293b);
-  --border:    var(--color-border-primary, #334155);
-  --text:      var(--color-text-primary, #f1f5f9);
-  --muted:     var(--color-text-secondary, #94a3b8);
-  --accent:    var(--color-ring-primary, #60a5fa);
-  --accent-bg: #1e3a5f;
-  --code-bg:   var(--color-background-tertiary, #0b1220);
-  --shadow:    0 1px 3px rgba(0, 0, 0, 0.4);
-
-  --focus-ring-color:  var(--accent);
-  --focus-ring-width:  2px;
-  --focus-ring-offset: 2px;
 }
 
 html, body {
