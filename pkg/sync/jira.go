@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
@@ -133,6 +134,25 @@ func (c *JiraConnector) Push(ctx context.Context, concepts []*bundle.Concept) er
 	return nil
 }
 
+type jiraSearchJQLRequest struct {
+	JQL           string   `json:"jql,omitempty"`
+	MaxResults    int      `json:"maxResults,omitempty"`
+	Fields        []string `json:"fields,omitempty"`
+	Properties    []string `json:"properties,omitempty"`
+	NextPageToken string   `json:"nextPageToken,omitempty"`
+}
+
+type jiraSearchJQLIssue struct {
+	Key        string                    `json:"key,omitempty"`
+	Fields     *models.IssueFieldsScheme `json:"fields,omitempty"`
+	Properties map[string]interface{}    `json:"properties,omitempty"`
+}
+
+type jiraSearchJQLResponse struct {
+	Issues        []*jiraSearchJQLIssue `json:"issues,omitempty"`
+	NextPageToken string                `json:"nextPageToken,omitempty"`
+}
+
 func (c *JiraConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 	if c.config == nil || c.sdk == nil {
 		return nil, nil
@@ -146,15 +166,36 @@ func (c *JiraConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 	var pulled []*bundle.Concept
 	nextPageToken := ""
 	for {
-		res, _, err := c.sdk.Issue.Search.SearchJQL(ctx, jql, []string{"summary", "description", "updated"}, nil, 50, nextPageToken)
+		payload := jiraSearchJQLRequest{
+			JQL:           jql,
+			MaxResults:    50,
+			Fields:        []string{"summary", "description", "updated"},
+			Properties:    []string{"okf_concept_id"},
+			NextPageToken: nextPageToken,
+		}
+		req, err := c.sdk.NewRequest(ctx, http.MethodPost, "rest/api/3/search/jql", "", payload)
 		if err != nil {
+			return nil, fmt.Errorf("jira SearchJQL failed: %w", err)
+		}
+		res := new(jiraSearchJQLResponse)
+		if _, err := c.sdk.Call(req, res); err != nil {
 			return nil, fmt.Errorf("jira SearchJQL failed: %w", err)
 		}
 
 		for _, issue := range res.Issues {
-			conceptID := c.getIssueConceptID(ctx, issue.Key)
+			if issue == nil {
+				continue
+			}
+
+			conceptID := c.state.FindConceptByExternalID(c.Name(), issue.Key)
 			if conceptID == "" {
-				conceptID = c.state.FindConceptByExternalID(c.Name(), issue.Key)
+				if issue.Properties != nil {
+					if val, ok := issue.Properties["okf_concept_id"]; ok {
+						conceptID = extractJiraConceptID(val)
+					}
+				} else {
+					conceptID = c.getIssueConceptID(ctx, issue.Key)
+				}
 			}
 			if conceptID == "" {
 				continue
@@ -243,10 +284,25 @@ func formatJiraDateTime(dt *models.DateTimeScheme) string {
 	return t.UTC().Format(time.RFC3339Nano)
 }
 
+func extractJiraConceptID(val interface{}) string {
+	switch v := val.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case map[string]interface{}:
+		if s, ok := v["concept_id"].(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
 func (c *JiraConnector) getIssueConceptID(ctx context.Context, issueKey string) string {
 	prop, _, err := c.sdk.Issue.Property.Get(ctx, issueKey, "okf_concept_id")
 	if err != nil || prop == nil || prop.Value == nil {
 		return ""
+	}
+	if s := extractJiraConceptID(prop.Value); s != "" {
+		return s
 	}
 	raw, err := json.Marshal(prop.Value)
 	if err != nil {
