@@ -72,9 +72,115 @@ func ResolveBundleID(b *bundle.Bundle, explicitID string) (string, error) {
 	return canonicalID, nil
 }
 
+type uploadMode struct {
+	endpoint          string
+	includeLinks      bool
+	useBundleMetadata bool
+	descPrefix        string
+	progressFormat    string
+	networkErrVerb    string
+	successMessage    string
+}
+
+var (
+	publishUploadMode = uploadMode{
+		endpoint:          "/api/bundles",
+		includeLinks:      true,
+		useBundleMetadata: true,
+		descPrefix:        "Published OKF Bundle: ",
+		progressFormat:    "Publishing OKF bundle at: %s to %s...\n",
+		networkErrVerb:    "publish",
+		successMessage:    "🎉 Successfully published bundle to the OKF Hub!",
+	}
+	pushUploadMode = uploadMode{
+		endpoint:          "/api/bundles/push",
+		includeLinks:      false,
+		useBundleMetadata: false,
+		descPrefix:        "Incremental push for: ",
+		progressFormat:    "Pushing incremental OKF bundle at: %s to %s...\n",
+		networkErrVerb:    "push",
+		successMessage:    "🚀 Successfully pushed incremental updates to the OKF Hub!",
+	}
+)
+
 // PublishBundleWithID validates, packages, and pushes a bundle to the OKF Hub using an explicit
 // or root index.md-declared canonical <org>/<bundle> ID.
 func PublishBundleWithID(bundlePath, bundleID, host, apiKey string) error {
+	return uploadBundle(bundlePath, bundleID, host, apiKey, publishUploadMode)
+}
+
+// PushBundleWithID validates, packages, and pushes incremental concept updates for a bundle
+// to the OKF Hub using an explicit or root index.md-declared canonical <org>/<bundle> ID.
+func PushBundleWithID(bundlePath, bundleID, host, apiKey string) error {
+	return uploadBundle(bundlePath, bundleID, host, apiKey, pushUploadMode)
+}
+
+func buildUploadPayload(b *bundle.Bundle, canonicalID string, mode uploadMode) PublishPayload {
+	bundleName := canonicalID
+	bundleDesc := mode.descPrefix + canonicalID
+	if mode.useBundleMetadata {
+		if title := strings.TrimSpace(b.Title); title != "" {
+			bundleName = title
+		}
+		if desc := strings.TrimSpace(b.Description); desc != "" {
+			bundleDesc = desc
+		}
+	}
+
+	payload := PublishPayload{
+		Bundle: BundlePayload{
+			ID:          canonicalID,
+			Name:        bundleName,
+			Description: bundleDesc,
+			Concepts:    make([]PublishConcept, 0, len(b.Concepts)),
+		},
+	}
+
+	hasNilConcept := false
+	for _, id := range slices.Sorted(maps.Keys(b.Concepts)) {
+		c := b.Concepts[id]
+		if c == nil {
+			hasNilConcept = true
+			continue
+		}
+		if c.ParseError != "" {
+			continue
+		}
+		payload.Bundle.Concepts = append(payload.Bundle.Concepts, PublishConcept{
+			ID:          id,
+			Type:        c.Frontmatter.Type,
+			Title:       c.Frontmatter.Title,
+			Description: c.Frontmatter.Desc,
+			Resource:    c.Frontmatter.Resource,
+		})
+	}
+
+	if mode.includeLinks {
+		payload.Bundle.Links = make([]GraphEdge, 0)
+		graphBundle := b
+		if hasNilConcept {
+			filtered := *b
+			filtered.Concepts = make(map[string]*bundle.Concept, len(b.Concepts))
+			for id, c := range b.Concepts {
+				if c != nil {
+					filtered.Concepts[id] = c
+				}
+			}
+			graphBundle = &filtered
+		}
+		graph := assembly.BuildGraph(graphBundle)
+		for _, fromID := range slices.Sorted(maps.Keys(graph.Nodes)) {
+			node := graph.Nodes[fromID]
+			for _, toID := range node.OutLinks {
+				payload.Bundle.Links = append(payload.Bundle.Links, GraphEdge{From: fromID, To: toID})
+			}
+		}
+	}
+
+	return payload
+}
+
+func uploadBundle(bundlePath, bundleID, host, apiKey string, mode uploadMode) error {
 	if _, err := hubclient.ValidateHubHostURL(host); err != nil {
 		return err
 	}
@@ -90,7 +196,7 @@ func PublishBundleWithID(bundlePath, bundleID, host, apiKey string) error {
 		return fmt.Errorf("failed to resolve absolute path: %w", err)
 	}
 
-	fmt.Printf("Publishing OKF bundle at: %s to %s...\n", absPath, host)
+	fmt.Printf(mode.progressFormat, absPath, host)
 
 	// 1. Parse the bundle locally
 	b, err := parser.ParseBundle(context.Background(), absPath)
@@ -103,47 +209,8 @@ func PublishBundleWithID(bundlePath, bundleID, host, apiKey string) error {
 		return err
 	}
 
-	bundleName := strings.TrimSpace(b.Title)
-	if bundleName == "" {
-		bundleName = canonicalID
-	}
-	bundleDesc := strings.TrimSpace(b.Description)
-	if bundleDesc == "" {
-		bundleDesc = "Published OKF Bundle: " + canonicalID
-	}
-
 	// 2. Map to PublishPayload (matches proto structure)
-	payload := PublishPayload{
-		Bundle: BundlePayload{
-			ID:          canonicalID,
-			Name:        bundleName,
-			Description: bundleDesc,
-			Concepts:    make([]PublishConcept, 0, len(b.Concepts)),
-			Links:       make([]GraphEdge, 0),
-		},
-	}
-
-	for _, id := range slices.Sorted(maps.Keys(b.Concepts)) {
-		c := b.Concepts[id]
-		if c.ParseError != "" {
-			continue
-		}
-		payload.Bundle.Concepts = append(payload.Bundle.Concepts, PublishConcept{
-			ID:          id,
-			Type:        c.Frontmatter.Type,
-			Title:       c.Frontmatter.Title,
-			Description: c.Frontmatter.Desc,
-			Resource:    c.Frontmatter.Resource,
-		})
-	}
-
-	graph := assembly.BuildGraph(b)
-	for _, fromID := range slices.Sorted(maps.Keys(graph.Nodes)) {
-		node := graph.Nodes[fromID]
-		for _, toID := range node.OutLinks {
-			payload.Bundle.Links = append(payload.Bundle.Links, GraphEdge{From: fromID, To: toID})
-		}
-	}
+	payload := buildUploadPayload(b, canonicalID, mode)
 
 	// 3. Serialize payload
 	data, err := json.Marshal(payload)
@@ -152,7 +219,7 @@ func PublishBundleWithID(bundlePath, bundleID, host, apiKey string) error {
 	}
 
 	// 4. Send HTTP POST with a 30-second timeout to prevent infinite hangs.
-	req, err := hubclient.NewRequest(context.Background(), http.MethodPost, host, "/api/bundles", apiKey, bytes.NewBuffer(data))
+	req, err := hubclient.NewRequest(context.Background(), http.MethodPost, host, mode.endpoint, apiKey, bytes.NewBuffer(data))
 	if err != nil {
 		return err
 	}
@@ -160,7 +227,7 @@ func PublishBundleWithID(bundlePath, bundleID, host, apiKey string) error {
 
 	resp, err := hubclient.Do(nil, req, 30*time.Second)
 	if err != nil {
-		return fmt.Errorf("network error during publish: %w", err)
+		return fmt.Errorf("network error during %s: %w", mode.networkErrVerb, err)
 	}
 	defer resp.Body.Close()
 
@@ -172,6 +239,6 @@ func PublishBundleWithID(bundlePath, bundleID, host, apiKey string) error {
 		return fmt.Errorf("server returned error code: %d", resp.StatusCode)
 	}
 
-	fmt.Println("🎉 Successfully published bundle to the OKF Hub!")
+	fmt.Println(mode.successMessage)
 	return nil
 }
