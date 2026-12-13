@@ -56,6 +56,10 @@ const HTMLTemplate = `<!DOCTYPE html>
             --c-reference: #10b981;
             --c-playbook:  #f59e0b;
             --c-default:   #94a3b8;
+
+            --focus-ring-color:  var(--accent);
+            --focus-ring-width:  2px;
+            --focus-ring-offset: 2px;
         }
 
         html.dark {
@@ -68,6 +72,10 @@ const HTMLTemplate = `<!DOCTYPE html>
             --accent-bg: #1e3a5f;
             --code-bg:   #0f172a;
             --shadow:    0 1px 3px rgba(0,0,0,0.4);
+
+            --focus-ring-color:  var(--accent);
+            --focus-ring-width:  2px;
+            --focus-ring-offset: 2px;
         }
 
         /* ── Base ───────────────────────────────────────────────── */
@@ -80,6 +88,20 @@ const HTMLTemplate = `<!DOCTYPE html>
             flex-direction: column;
             height: 100vh;
             overflow: hidden;
+        }
+
+        select.ctrl-select:focus-visible,
+        button.ctrl-btn:focus-visible,
+        button.icon-btn:focus-visible,
+        input#search:focus-visible,
+        select#filter-type:focus-visible,
+        .nav-item:focus-visible,
+        button.log-btn:focus-visible,
+        button.close-log:focus-visible,
+        #detail-backlinks a:focus-visible,
+        .markdown-body pre:focus-visible {
+            outline: var(--focus-ring-width) solid var(--focus-ring-color);
+            outline-offset: var(--focus-ring-offset);
         }
 
         /* ── Header ─────────────────────────────────────────────── */
@@ -143,9 +165,14 @@ const HTMLTemplate = `<!DOCTYPE html>
             transition: border-color 0.15s, background 0.15s;
         }
 
-        select.ctrl-select:hover, button.ctrl-btn:hover,
-        select.ctrl-select:focus, button.ctrl-btn:focus {
-            outline: none;
+        select.ctrl-select:hover,
+        button.ctrl-btn:hover {
+            border-color: var(--accent);
+            background: var(--accent-bg);
+        }
+
+        select.ctrl-select:focus,
+        button.ctrl-btn:focus {
             border-color: var(--accent);
             background: var(--accent-bg);
         }
@@ -228,7 +255,6 @@ const HTMLTemplate = `<!DOCTYPE html>
         }
 
         input#search:focus {
-            outline: none;
             border-color: var(--accent);
         }
 
@@ -247,7 +273,6 @@ const HTMLTemplate = `<!DOCTYPE html>
         }
 
         select#filter-type:focus {
-            outline: none;
             border-color: var(--accent);
         }
 
@@ -300,7 +325,6 @@ const HTMLTemplate = `<!DOCTYPE html>
         .nav-item:hover { background: var(--bg); color: var(--text); }
 
         .nav-item:focus-visible {
-            outline: 2px solid var(--accent);
             outline-offset: -2px;
         }
 
@@ -556,11 +580,6 @@ const HTMLTemplate = `<!DOCTYPE html>
             font-size: 12px;
             border: 1px solid var(--border);
             margin: 8px 0;
-        }
-
-        .markdown-body pre:focus-visible {
-            outline: 2px solid var(--accent);
-            outline-offset: 2px;
         }
 
         .markdown-body pre code { background: transparent; border: none; padding: 0; }

@@ -506,7 +506,8 @@ func TestMCPServer_AskKnowledgeBase_UsesCachedGraphAndConcurrentSafe(t *testing.
 	seed := "tables/users"
 	depth := 1
 
-	node, ok := srv.graph.Nodes[seed]
+	snap := srv.snapshot.Load()
+	node, ok := snap.graph.Nodes[seed]
 	if !ok {
 		t.Fatalf("expected %q in cached server graph", seed)
 	}
@@ -515,9 +516,9 @@ func TestMCPServer_AskKnowledgeBase_UsesCachedGraphAndConcurrentSafe(t *testing.
 	}
 
 	// Remove all links from concept bodies after server initialization.
-	// If handleAskKnowledgeBase rebuilt the graph instead of reusing s.graph,
+	// If handleAskKnowledgeBase rebuilt the graph instead of reusing snap.graph,
 	// only the seed concept itself would be returned.
-	for _, c := range srv.bundle.Concepts {
+	for _, c := range snap.bundle.Concepts {
 		c.Body = "Mutated body with no markdown links."
 		c.Frontmatter.SupersededBy = ""
 	}
