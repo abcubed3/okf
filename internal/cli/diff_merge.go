@@ -70,16 +70,17 @@ func RunMerge(args []string) error {
 	fs := flag.NewFlagSet("merge", flag.ContinueOnError)
 	strategy := fs.String("strategy", "union", "Merge strategy: 'union', 'ours', or 'theirs'")
 	output := fs.String("output", "", "Output directory for the merged bundle (defaults to source bundle path)")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 2 {
+	if len(positional) < 2 {
 		return fmt.Errorf("two bundle paths are required. Usage: okf merge <bundle-path-source> <bundle-path-target> [flags]")
 	}
 
-	sourcePath := fs.Arg(0)
-	targetPath := fs.Arg(1)
+	sourcePath := positional[0]
+	targetPath := positional[1]
 
 	localSource, cleanupSource, err := parser.ResolvePath(sourcePath)
 	if err != nil {

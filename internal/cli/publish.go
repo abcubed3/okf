@@ -20,12 +20,13 @@ func RunPublish(args []string) error {
 	fs.StringVar(&host, "host", "", "OKF Hub host URL (overrides OKF_HUB_HOST and ~/.okf/config.json)")
 	fs.StringVar(&apiKey, "api-key", "", "OKF Hub API Key (overrides env and config)")
 	fs.StringVar(&bundleID, "id", "", "Canonical Hub bundle ID (<org>/<bundle>)")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() > 0 {
-		bundlePath = fs.Arg(0)
+	if len(positional) > 0 {
+		bundlePath = positional[0]
 	}
 
 	host = config.GetHost(host)
@@ -49,12 +50,13 @@ func RunPull(args []string) error {
 	fs := flag.NewFlagSet("pull", flag.ContinueOnError)
 	fs.StringVar(&host, "host", "", "OKF Hub host URL (overrides OKF_HUB_HOST and ~/.okf/config.json)")
 	fs.StringVar(&apiKey, "api-key", "", "OKF Hub API Key (overrides env and config)")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() > 0 {
-		hubURI = fs.Arg(0)
+	if len(positional) > 0 {
+		hubURI = positional[0]
 	}
 
 	if hubURI == "" {

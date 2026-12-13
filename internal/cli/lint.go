@@ -31,7 +31,8 @@ func RunLint(args []string) error {
 	fs.BoolVar(&strict, "strict", false, "Treat validation warnings as errors")
 	fs.BoolVar(&migrateV03, "migrate-v03", false, "Migrate bundle in-place to OKF v0.3 conformance before linting")
 	fs.BoolVar(&dryRun, "dry-run", false, "Preview --migrate-v03 changes without writing files to disk")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
 
@@ -41,8 +42,8 @@ func RunLint(args []string) error {
 	}
 	apiKey = config.GetAPIKey(apiKey)
 
-	if fs.NArg() > 0 {
-		bundlePath = fs.Arg(0)
+	if len(positional) > 0 {
+		bundlePath = positional[0]
 	}
 
 	localPath, cleanup, err := parser.ResolvePath(bundlePath)

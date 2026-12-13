@@ -341,6 +341,7 @@ func getTokenFromWebOnAddr(config *oauth2.Config, listenAddr string, onReady fun
 		Handler:           newGDriveCallbackHandler(state, codeCh),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	srv.SetKeepAlivesEnabled(false)
 
 	go func() {
 		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {

@@ -42,9 +42,8 @@ func RunAsk(args []string) error {
 		return nil
 	}
 
-	flagArgs, queryParts := partitionFlagsAndPositional(args)
-
-	if err := fs.Parse(flagArgs); err != nil {
+	queryParts, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		if err == flag.ErrHelp {
 			printAskUsage()
 			return nil
@@ -53,10 +52,6 @@ func RunAsk(args []string) error {
 	}
 
 	query := strings.TrimSpace(strings.Join(queryParts, " "))
-	if query == "" {
-		// Fallback to leftover args in fs if any
-		query = strings.TrimSpace(strings.Join(fs.Args(), " "))
-	}
 	if query == "" {
 		printAskUsage()
 		return fmt.Errorf("question argument is required. Usage: okf ask \"<question>\" [flags]")
@@ -109,43 +104,4 @@ func RunAsk(args []string) error {
 	fmt.Println("--------------------------------------------------------------------------------")
 
 	return nil
-}
-
-// partitionFlagsAndPositional separates CLI flags and their values from positional question arguments,
-// enabling users to place flags before or after the question string.
-func partitionFlagsAndPositional(args []string) ([]string, []string) {
-	flagsWithValues := map[string]bool{
-		"-bundle": true, "--bundle": true,
-		"-seed": true, "--seed": true,
-		"-depth": true, "--depth": true,
-		"-max-chars": true, "--max-chars": true,
-		"-model": true, "--model": true,
-		"-api-key": true, "--api-key": true,
-	}
-
-	var flags []string
-	var positional []string
-
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if strings.HasPrefix(arg, "-") {
-			if strings.Contains(arg, "=") {
-				flags = append(flags, arg)
-				continue
-			}
-			if flagsWithValues[arg] {
-				flags = append(flags, arg)
-				if i+1 < len(args) {
-					i++
-					flags = append(flags, args[i])
-				}
-				continue
-			}
-			flags = append(flags, arg)
-		} else {
-			positional = append(positional, arg)
-		}
-	}
-
-	return flags, positional
 }

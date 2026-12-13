@@ -472,53 +472,21 @@ func isValidExtensionKey(key string) bool {
 	return strings.HasPrefix(key, "x-") && len(key) > 2
 }
 
-func partitionInspectArgs(args []string) ([]string, []string) {
-	var flags []string
-	var positional []string
-
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if arg == "--" {
-			positional = append(positional, args[i+1:]...)
-			break
-		}
-		if strings.HasPrefix(arg, "-") && arg != "-" {
-			if strings.Contains(arg, "=") {
-				flags = append(flags, arg)
-				continue
-			}
-			if arg == "-filter" || arg == "--filter" {
-				flags = append(flags, arg)
-				if i+1 < len(args) {
-					i++
-					flags = append(flags, args[i])
-				}
-				continue
-			}
-			flags = append(flags, arg)
-			continue
-		}
-		positional = append(positional, arg)
-	}
-	return flags, positional
-}
-
 // RunInspect inspects an OKF bundle and prints summary metrics or filtered concept matches as JSON.
 func RunInspect(args []string) error {
 	bundlePath := "."
 	var rawFilters filterFlagList
 
-	flagArgs, positional := partitionInspectArgs(args)
 	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	fs.Var(&rawFilters, "filter", "Filter concepts (repeatable, combined with AND): type=<v>, status=<stable|draft|deprecated>, trust_tier=<unverified|machine-confirmed|human-reviewed>, extension_key=<x-...>, stable, draft, deprecated, unverified, superseded, stale, stale_within_30_days")
-	if err := fs.Parse(flagArgs); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
 
-	positional = append(positional, fs.Args()...)
 	if len(positional) > 1 {
 		return fmt.Errorf("unexpected extra arguments: %s (expected at most one bundle path)", strings.Join(positional[1:], " "))
 	}

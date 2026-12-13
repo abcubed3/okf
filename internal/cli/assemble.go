@@ -36,14 +36,15 @@ func RunAssemble(args []string) error {
 	fs.StringVar(&outputPath, "o", "", "Alias for --output")
 	copyFlag := fs.Bool("copy", false, "Copy assembled context to the system clipboard")
 	remote := fs.Bool("remote", false, "Run assemble in remote tracking mode")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
 
-	if fs.NArg() < 1 {
+	if len(positional) < 1 {
 		return fmt.Errorf("start Concept ID is required. Usage: okf assemble <concept-id> [flags]")
 	}
-	startID := fs.Arg(0)
+	startID := positional[0]
 
 	setFlags := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) {

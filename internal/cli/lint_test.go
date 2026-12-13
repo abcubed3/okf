@@ -42,13 +42,31 @@ type: Metric
 		t.Fatalf("expected nil error without strict mode, got %v", err)
 	}
 
-	// With --strict, warnings trigger an error
+	// With --strict before path, warnings trigger an error
 	err := RunLint([]string{"--strict", tmp})
 	if err == nil {
 		t.Fatal("expected error with strict mode on warnings, got nil")
 	}
 	if !strings.Contains(err.Error(), "strict mode") {
 		t.Errorf("expected strict mode error message, got %v", err)
+	}
+
+	// With --strict after path (okf lint <path> --strict), warnings also trigger an error
+	err = RunLint([]string{tmp, "--strict"})
+	if err == nil {
+		t.Fatal("expected error with post-positional --strict on warnings, got nil")
+	}
+	if !strings.Contains(err.Error(), "strict mode") {
+		t.Errorf("expected strict mode error message for post-positional --strict, got %v", err)
+	}
+
+	// Unknown trailing flag must return a parse error instead of being silently ignored
+	err = RunLint([]string{tmp, "--bogus-flag"})
+	if err == nil {
+		t.Fatal("expected error for unknown trailing flag, got nil")
+	}
+	if !strings.Contains(err.Error(), "flag provided but not defined") {
+		t.Errorf("expected undefined flag error, got %v", err)
 	}
 }
 

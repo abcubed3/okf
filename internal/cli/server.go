@@ -35,7 +35,8 @@ func RunServer(args []string) error {
 	otelProtocol := fs.String("otel-protocol", "", "OTLP transport protocol: 'http/protobuf' or 'grpc' (overrides OTEL_EXPORTER_OTLP_PROTOCOL)")
 	otelServiceName := fs.String("otel-service-name", "", "OpenTelemetry service.name resource attribute (overrides OTEL_SERVICE_NAME)")
 	otelInsecure := fs.Bool("otel-insecure", false, "Allow insecure (non-TLS) OTLP connections")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		return err
 	}
 
@@ -72,8 +73,8 @@ func RunServer(args []string) error {
 			return fmt.Errorf("--remote only supports stdio transport (--transport http and --port cannot be used with --remote)")
 		}
 		target := *bundlePath
-		if target == "." && fs.NArg() > 0 {
-			target = fs.Arg(0)
+		if target == "." && len(positional) > 0 {
+			target = positional[0]
 		}
 		resolvedHost := config.GetHost(*host)
 		resolvedKey := config.GetAPIKey(*apiKey)
