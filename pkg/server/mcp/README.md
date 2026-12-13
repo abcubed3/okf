@@ -10,7 +10,8 @@ Package `mcp` (`github.com/abcubed3/okf/pkg/server/mcp`) implements the Model Co
 - `[mcp.go:NewMCPServer]` — `func NewMCPServer(bundlePath string) (*Server, error)` resolving and parsing `bundlePath`, building the concept graph and search index, negotiating `io.modelcontextprotocol/ui` (`mimeTypes: ["text/html;profile=mcp-app"]`), and registering MCP capabilities:
   - Resources: `okf://index`, `okf://graph.json`, `ui://okf/explorer`, `ui://okf/assembler`, `ui://okf/qa`, `ui://okf/skill`, and resource template `okf://concept/{+id}`
   - Prompt `okf_concept_context` (arguments: `id`, optional `depth`)
-  - Model+App Tools (`_meta.ui.visibility: ["model", "app"]`): `list_concepts`, `search_concepts`, `get_concept`, `assemble_context`, `export_agent_skill`, and `ask_knowledge_base` (`list_concepts` also declares `_meta["com.google.antigravity/ui"].entrypoints` for `aux_pane` and `global` launch surfaces)
+  - Discovery Tools with UI Metadata (`_meta.ui.resourceUri: "ui://okf/explorer"`, `_meta.ui.visibility: ["model", "app"]`): `list_concepts` and `search_concepts` (`list_concepts` also declares `_meta["com.google.antigravity/ui"].entrypoints` for `aux_pane` and `global` launch surfaces)
+  - Model Tools (no `_meta.ui`): `get_concept`, `assemble_context`, `export_agent_skill`, and `ask_knowledge_base`
   - App-Only Tools (`_meta.ui.visibility: ["app"]`): `get_bundle_graph` and `validate_bundle`
 - `[ui_apps.go:GetBundleGraphArgs]` / `[ui_apps.go:GetBundleGraphResult]` — Input (`ExcludeDeprecated`) and output (`Title`, `Description`, `OKFVersion`, `License`, `Nodes`, `Edges`, `Types`, `Tags`, `LogMarkdown`) structs for the `get_bundle_graph` app-only tool and `okf://graph.json` resource.
 - `[ui_apps.go:ValidateBundleArgs]` / `[ui_apps.go:ValidateBundleResult]` — Input and output (`Issues`, `ErrorCount`, `WarningCount`, `Valid`) structs for the `validate_bundle` app-only tool wrapping `validator.ValidateBundle`.

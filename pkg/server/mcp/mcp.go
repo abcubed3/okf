@@ -274,28 +274,24 @@ func (s *Server) registerCapabilities() {
 		Name:        "get_concept",
 		Description: "Retrieve a specific OKF concept document by its unique ID (e.g. tables/users).",
 		Annotations: commonToolAnnotation,
-		Meta:        uiToolMeta(uiExplorerURI, modelAndApp),
 	}, s.handleGetConcept)
 
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "assemble_context",
 		Description: "Build a pruned, cohesive context subset of the concept graph starting from a concept ID, traversing related links.",
 		Annotations: commonToolAnnotation,
-		Meta:        uiToolMeta(uiAssemblerURI, modelAndApp),
 	}, s.handleAssembleContext)
 
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "export_agent_skill",
 		Description: "Compile the OKF bundle (or a filtered tag/type subset) into an AI Agent Skill (SKILL.md) for IDE coding agents.",
 		Annotations: commonToolAnnotation,
-		Meta:        uiToolMeta(uiSkillURI, modelAndApp),
 	}, s.handleExportAgentSkill)
 
 	sdk.AddTool(s.sdkServer, &sdk.Tool{
 		Name:        "ask_knowledge_base",
 		Description: "Answer natural language questions grounded strictly against the OKF bundle concepts and attested computations.",
 		Annotations: commonToolAnnotation,
-		Meta:        uiToolMeta(uiQAURI, modelAndApp),
 	}, s.handleAskKnowledgeBase)
 
 	s.registerAppOnlyTools(commonToolAnnotation)
@@ -991,7 +987,6 @@ type AskKnowledgeBaseResult struct {
 // handleAskKnowledgeBase performs grounded Q&A over the OKF knowledge graph.
 func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRequest, args AskKnowledgeBaseArgs) (*sdk.CallToolResult, AskKnowledgeBaseResult, error) {
 	s.mu.RLock()
-	b := s.bundle
 	askFn := s.askBundle
 	s.mu.RUnlock()
 	if askFn == nil {
@@ -1020,7 +1015,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		Graph:       snap.graph,
 	}
 
-	res, err := ai.AskBundle(ctx, snap.bundle, args.Query, opts)
+	res, err := askFn(ctx, snap.bundle, args.Query, opts)
 	if err != nil {
 		return nil, AskKnowledgeBaseResult{}, err
 	}
