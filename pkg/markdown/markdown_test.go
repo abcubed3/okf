@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,6 +107,14 @@ func TestParseReaderWithLimit(t *testing.T) {
 	doc, err := ParseReaderWithLimit[sampleFrontmatter](strings.NewReader(input), "big.md", 100)
 	if err == nil || !strings.Contains(err.Error(), "exceeds the limit") {
 		t.Fatalf("expected size limit error, got doc=%+v err=%v", doc, err)
+	}
+
+	hugeDoc, err := ParseReaderWithLimit[sampleFrontmatter](strings.NewReader("---\ntype: Metric\n---\nBody"), "huge.md", math.MaxInt64)
+	if err != nil {
+		t.Fatalf("ParseReaderWithLimit(math.MaxInt64) unexpected error: %v", err)
+	}
+	if hugeDoc.Frontmatter.Type != "Metric" || hugeDoc.Body != "Body" {
+		t.Fatalf("unexpected doc from huge maxFileSize: %+v", hugeDoc)
 	}
 }
 

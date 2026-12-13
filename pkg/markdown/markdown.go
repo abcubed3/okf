@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"strings"
 
@@ -87,9 +88,18 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 		maxFileSize = DefaultMaxFileSize
 	}
 
-	cr := &countingReader{r: io.LimitReader(r, maxFileSize+1)}
+	limit := maxFileSize + 1
+	if maxFileSize == math.MaxInt64 {
+		limit = math.MaxInt64
+	}
+	cr := &countingReader{r: io.LimitReader(r, limit)}
 	scanner := bufio.NewScanner(cr)
-	maxTokenSize := int(maxFileSize) + 1
+	var maxTokenSize int
+	if maxFileSize >= int64(math.MaxInt)-1 {
+		maxTokenSize = math.MaxInt
+	} else {
+		maxTokenSize = int(maxFileSize) + 1
+	}
 	if maxTokenSize < 64*1024 {
 		maxTokenSize = 64 * 1024
 	}
