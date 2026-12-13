@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -312,22 +313,78 @@ func isAllowedLocalOrigin(origin string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-// StartHTTP starts the server using HTTP transport (HTTP/streaming endpoint).
-func (s *Server) StartHTTP(addr string) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	if err := s.StartWatcher(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to start file watcher: %v\n", err)
+// IsLoopbackHost reports whether host is a loopback hostname or IP address
+// (localhost, 127.0.0.0/8, or ::1).
+func IsLoopbackHost(host string) bool {
+	if host == "" {
+		return false
 	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
+// ValidateHTTPBind validates the HTTP listen address and ensures a bearer token
+// is configured whenever the server binds to a non-loopback interface.
+func ValidateHTTPBind(addr, token string) (isLoopback bool, err error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false, fmt.Errorf("invalid HTTP listen address %q: %w", addr, err)
+	}
+	isLoopback = IsLoopbackHost(host)
+	if !isLoopback && strings.TrimSpace(token) == "" {
+		return false, fmt.Errorf("refusing to bind MCP HTTP server to non-loopback address %q without a bearer token; set OKF_MCP_TOKEN (recommended) or pass --token", addr)
+	}
+	return isLoopback, nil
+}
+
+// isAllowedLoopbackHostHeader validates an HTTP Host header against loopback hosts
+// to mitigate DNS rebinding attacks when the server is bound to loopback.
+func isAllowedLoopbackHostHeader(hostHeader string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	host := hostHeader
+	if h, port, err := net.SplitHostPort(hostHeader); err == nil {
+		if port == "" {
+			return false
+		}
+		for i := 0; i < len(port); i++ {
+			if port[i] < '0' || port[i] > '9' {
+				return false
+			}
+		}
+		if strings.HasPrefix(hostHeader, "[") && net.ParseIP(h) == nil {
+			return false
+		}
+		host = h
+	} else if strings.HasPrefix(hostHeader, "[") && strings.HasSuffix(hostHeader, "]") {
+		inner := hostHeader[1 : len(hostHeader)-1]
+		ip := net.ParseIP(inner)
+		return ip != nil && ip.IsLoopback()
+	} else if strings.Contains(hostHeader, ":") {
+		ip := net.ParseIP(hostHeader)
+		return ip != nil && ip.IsLoopback()
+	}
+	return IsLoopbackHost(host)
+}
+
+func (s *Server) httpHandler(loopbackOnly bool) http.Handler {
 	handler := sdk.NewStreamableHTTPHandler(func(req *http.Request) *sdk.Server {
 		return s.sdkServer
 	}, nil)
 
-	// Secure HTTP Handler with CORS boundaries and Bearer Token authentication
-	secureHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 1. CORS check
+	// Secure HTTP Handler with Host validation, CORS boundaries, and Bearer Token authentication
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 1. Host header validation when bound to loopback (DNS rebinding protection)
+		if loopbackOnly && !isAllowedLoopbackHostHeader(r.Host) {
+			http.Error(w, "Forbidden host", http.StatusForbidden)
+			return
+		}
+
+		// 2. CORS check
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			// Restrict origin to localhost / local IP addresses
@@ -349,28 +406,43 @@ func (s *Server) StartHTTP(addr string) error {
 			return
 		}
 
-		// 2. Token authentication validation
+		// 3. Bearer token authentication validation (Authorization header only)
 		if s.Token != "" {
-			reqToken := r.URL.Query().Get("token")
-			if reqToken == "" {
-				authHeader := r.Header.Get("Authorization")
-				if strings.HasPrefix(authHeader, "Bearer ") {
-					reqToken = strings.TrimPrefix(authHeader, "Bearer ")
-				}
+			var reqToken string
+			if scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+				reqToken = tok
 			}
 
 			if subtle.ConstantTimeCompare([]byte(reqToken), []byte(s.Token)) != 1 {
-				http.Error(w, "Unauthorized: invalid or missing token", http.StatusUnauthorized)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="okf-mcp"`)
+				http.Error(w, "Unauthorized: invalid or missing bearer token", http.StatusUnauthorized)
 				return
 			}
 		}
 
 		handler.ServeHTTP(w, r)
 	})
+}
+
+// StartHTTP starts the server using HTTP transport (HTTP/streaming endpoint).
+func (s *Server) StartHTTP(addr string) error {
+	loopbackOnly, err := ValidateHTTPBind(addr, s.Token)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := s.StartWatcher(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: Failed to start file watcher: %v\n", err)
+	}
 
 	server := &http.Server{
-		Addr:    addr,
-		Handler: secureHandler,
+		Addr:              addr,
+		Handler:           s.httpHandler(loopbackOnly),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	return server.ListenAndServe()
