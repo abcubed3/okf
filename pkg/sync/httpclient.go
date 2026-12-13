@@ -2,10 +2,17 @@ package sync
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	maxRetryAfter        = 60 * time.Second
+	maxRetryAfterSeconds = int(maxRetryAfter / time.Second)
 )
 
 // rateLimitedClient wraps an *http.Client with a minimum request interval
@@ -92,8 +99,32 @@ func (c *rateLimitedClient) Do(req *http.Request) (*http.Response, error) {
 }
 
 func parseRetryAfter(val string) time.Duration {
-	if secs, err := strconv.Atoi(val); err == nil && secs > 0 {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return time.Second
+	}
+	secs, err := strconv.Atoi(val)
+	if err == nil {
+		if secs <= 0 {
+			return time.Second
+		}
+		if secs >= maxRetryAfterSeconds {
+			return maxRetryAfter
+		}
 		return time.Duration(secs) * time.Second
+	}
+	if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(val, "-") {
+		return maxRetryAfter
+	}
+	if t, parseErr := http.ParseTime(val); parseErr == nil {
+		d := time.Until(t)
+		if d <= 0 {
+			return time.Second
+		}
+		if d > maxRetryAfter {
+			return maxRetryAfter
+		}
+		return d
 	}
 	return time.Second
 }

@@ -102,7 +102,13 @@ func TestRemoteBridgeRejectsInsecureAndMalformed(t *testing.T) {
 	if _, err := validateRemoteHostURL("http://hub.example.com", "acme/core"); err == nil {
 		t.Errorf("expected http:// on non-loopback host to be rejected")
 	}
+	if _, err := validateRemoteHostURL("ftp://localhost:8080", "acme/core"); err == nil {
+		t.Errorf("expected unsupported ftp:// scheme to be rejected")
+	}
 	if _, err := validateRemoteHostURL("http://127.0.0.1:8080", "acme/core"); err != nil {
 		t.Errorf("expected http:// on 127.0.0.1 to be allowed, got %v", err)
+	}
+	if _, err := validateRemoteHostURL("http://[::1]:8080", "acme/core"); err != nil {
+		t.Errorf("expected http:// on [::1] to be allowed, got %v", err)
 	}
 }
