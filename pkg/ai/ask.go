@@ -27,6 +27,9 @@ type AskOptions struct {
 	MaxChars int
 	// SeedConcept explicitly targets a starting concept ID instead of auto-matching.
 	SeedConcept string
+	// Graph is an optional pre-built ConceptGraph for the bundle.
+	// When nil, AskBundle builds a graph from b via assembly.BuildGraph.
+	Graph *assembly.ConceptGraph
 }
 
 // AskResult contains the grounded answer and citations.
@@ -222,7 +225,10 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 	assemblyOpts.MaxTokens = maxChars / 4
 
 	// 1. Graph assembly
-	graph := assembly.BuildGraph(b)
+	graph := opts.Graph
+	if graph == nil {
+		graph = assembly.BuildGraph(b)
+	}
 
 	res, err := assembly.AssembleContext(graph, seedID, assemblyOpts)
 	if err != nil {

@@ -3,7 +3,9 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -487,5 +489,76 @@ func TestMCPServer_AskKnowledgeBase(t *testing.T) {
 	}
 	if strings.Contains(out.Answer, "GEMINI_API_KEY") {
 		t.Errorf("expected StructuredContent answer not to contain GEMINI_API_KEY hint, got: %s", out.Answer)
+	}
+}
+
+func TestMCPServer_AskKnowledgeBase_UsesCachedGraphAndConcurrentSafe(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+
+	srv, err := NewMCPServer("../../../testdata/bundles/sample")
+	if err != nil {
+		t.Fatalf("failed to create server: %v", err)
+	}
+
+	seed := "tables/users"
+	depth := 1
+
+	node, ok := srv.graph.Nodes[seed]
+	if !ok {
+		t.Fatalf("expected %q in cached server graph", seed)
+	}
+	if len(node.OutLinks)+len(node.InLinks) == 0 {
+		t.Fatalf("expected %q to have at least one edge in cached server graph", seed)
+	}
+
+	// Remove all links from concept bodies after server initialization.
+	// If handleAskKnowledgeBase rebuilt the graph instead of reusing s.graph,
+	// only the seed concept itself would be returned.
+	for _, c := range srv.bundle.Concepts {
+		c.Body = "Mutated body with no markdown links."
+		c.Frontmatter.SupersededBy = ""
+	}
+
+	ctx := context.Background()
+	args := AskKnowledgeBaseArgs{
+		Query:       "Where are users stored?",
+		SeedConcept: &seed,
+		Depth:       &depth,
+	}
+
+	_, singleOut, err := srv.handleAskKnowledgeBase(ctx, nil, args)
+	if err != nil {
+		t.Fatalf("handleAskKnowledgeBase() error = %v", err)
+	}
+	if len(singleOut.ReferencedConcepts) <= 1 {
+		t.Fatalf("expected cached s.graph neighbors to be traversed, got only %v", singleOut.ReferencedConcepts)
+	}
+
+	const workers = 16
+	const iters = 5
+	errCh := make(chan error, workers*iters)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range iters {
+				_, out, callErr := srv.handleAskKnowledgeBase(ctx, nil, args)
+				if callErr != nil {
+					errCh <- callErr
+					return
+				}
+				if len(out.ReferencedConcepts) <= 1 {
+					errCh <- fmt.Errorf("expected >1 referenced concepts, got %v", out.ReferencedConcepts)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+
+	for callErr := range errCh {
+		t.Errorf("concurrent handleAskKnowledgeBase failed: %v", callErr)
 	}
 }
