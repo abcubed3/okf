@@ -198,11 +198,11 @@ func (c *ConfluenceConnector) Pull(ctx context.Context) ([]*bundle.Concept, erro
 }
 
 func extractQueryParam(rawURL, key string) string {
-	idx := strings.Index(rawURL, "?")
-	if idx == -1 {
+	_, after, ok := strings.Cut(rawURL, "?")
+	if !ok {
 		return ""
 	}
-	for _, pair := range strings.Split(rawURL[idx+1:], "&") {
+	for pair := range strings.SplitSeq(after, "&") {
 		kv := strings.SplitN(pair, "=", 2)
 		if len(kv) == 2 && kv[0] == key {
 			return kv[1]
@@ -320,7 +320,7 @@ func decodeConfluenceInlineProps(resp *models.ResponseScheme) map[string]conflue
 			ID       string `json:"id"`
 			Metadata *struct {
 				Properties map[string]*struct {
-					Value interface{} `json:"value"`
+					Value any `json:"value"`
 				} `json:"properties"`
 			} `json:"metadata"`
 		} `json:"results"`
@@ -342,11 +342,11 @@ func decodeConfluenceInlineProps(resp *models.ResponseScheme) map[string]conflue
 	return out
 }
 
-func extractConfluenceConceptID(val interface{}) string {
+func extractConfluenceConceptID(val any) string {
 	switch v := val.(type) {
 	case string:
 		return strings.TrimSpace(v)
-	case map[string]interface{}:
+	case map[string]any:
 		if s, ok := v["concept_id"].(string); ok {
 			return strings.TrimSpace(s)
 		}

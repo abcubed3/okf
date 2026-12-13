@@ -16,7 +16,7 @@ func TestMerge(t *testing.T) {
 			Desc:      "Stores accounts",
 			Timestamp: "2026-07-15T00:00:00Z",
 			Tags:      []string{"auth", "profile"},
-			Extra:     map[string]interface{}{"schema": "public"},
+			Extra:     map[string]any{"schema": "public"},
 		},
 		Body: "Source Body",
 	}
@@ -41,7 +41,7 @@ func TestMerge(t *testing.T) {
 			Title:     "Users Table (Modified)",
 			Timestamp: "2026-07-16T00:00:00Z", // Newer!
 			Tags:      []string{"auth", "active"},
-			Extra:     map[string]interface{}{"shard": "true"},
+			Extra:     map[string]any{"shard": "true"},
 		},
 		Body: "Target Body",
 	}

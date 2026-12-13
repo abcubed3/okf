@@ -356,7 +356,7 @@ func TestMCPApps_ConcurrentReload(t *testing.T) {
 	ctx := context.Background()
 
 	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
+	for i := range 6 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

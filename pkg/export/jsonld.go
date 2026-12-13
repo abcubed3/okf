@@ -12,8 +12,8 @@ import (
 
 // Graph represents a schema.org JSON-LD Graph container.
 type Graph struct {
-	Context string        `json:"@context"`
-	Graph   []interface{} `json:"@graph"`
+	Context string `json:"@context"`
+	Graph   []any  `json:"@graph"`
 }
 
 // PropertyValue represents a schema.org PropertyValue for columns/fields.
@@ -63,7 +63,7 @@ type TechArticle struct {
 
 // ExportBundleToJSONLD serializes all concepts in an OKF Bundle to schema.org JSON-LD.
 func ExportBundleToJSONLD(b *bundle.Bundle) ([]byte, error) {
-	graphList := make([]interface{}, 0, len(b.Concepts))
+	graphList := make([]any, 0, len(b.Concepts))
 
 	for _, id := range slices.Sorted(maps.Keys(b.Concepts)) {
 		c := b.Concepts[id]
@@ -144,8 +144,8 @@ func ExportBundleToJSONLD(b *bundle.Bundle) ([]byte, error) {
 // parseColumnsFromMarkdown extracts a table's schema fields from the markdown body table.
 func parseColumnsFromMarkdown(body string) []PropertyValue {
 	var cols []PropertyValue
-	lines := strings.Split(body, "\n")
-	for _, line := range lines {
+	lines := strings.SplitSeq(body, "\n")
+	for line := range lines {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "|") || !strings.HasSuffix(line, "|") {
 			continue

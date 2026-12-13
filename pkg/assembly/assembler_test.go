@@ -144,7 +144,7 @@ func TestBuildGraphAndAssemble(t *testing.T) {
 func BenchmarkAssembleContext(b *testing.B) {
 	// Create a large mock bundle
 	bundleObj := bundle.NewBundle("/mock/path")
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		id := fmt.Sprintf("concepts/node-%d", i)
 		bundleObj.Concepts[id] = &bundle.Concept{
 			ID:   id,
@@ -383,7 +383,7 @@ func TestAssembleContextFrontmatterErrorFallback(t *testing.T) {
 
 func TestAssembleContextConcurrentAccess(t *testing.T) {
 	b := bundle.NewBundle("/mock/path")
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		id := fmt.Sprintf("concepts/n-%d", i)
 		next := (i + 1) % 30
 		b.Concepts[id] = &bundle.Concept{
@@ -408,7 +408,7 @@ func TestAssembleContextConcurrentAccess(t *testing.T) {
 	errs := make(chan error, goroutines*2)
 
 	var wg sync.WaitGroup
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		wg.Add(2)
 		go func(idx int) {
 			defer wg.Done()
@@ -447,7 +447,7 @@ func TestAssembleContextConcurrentAccess(t *testing.T) {
 
 func TestAssembleContextWarmGraphAllocs(t *testing.T) {
 	bundleObj := bundle.NewBundle("/mock/path")
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		id := fmt.Sprintf("concepts/node-%d", i)
 		bundleObj.Concepts[id] = &bundle.Concept{
 			ID:   id,
@@ -490,7 +490,7 @@ func TestAssembleContextWarmGraphAllocs(t *testing.T) {
 
 func BenchmarkAssembleContextHeuristic(b *testing.B) {
 	bundleObj := bundle.NewBundle("/mock/path")
-	for i := 0; i < 200; i++ {
+	for i := range 200 {
 		id := fmt.Sprintf("concepts/node-%d", i)
 		bundleObj.Concepts[id] = &bundle.Concept{
 			ID:   id,
@@ -595,7 +595,7 @@ func TestTokenCounter_RegistryCachesEncoders(t *testing.T) {
 	const goroutines = 16
 	results := make([]TokenCounter, goroutines)
 	var wg sync.WaitGroup
-	for i := 0; i < goroutines; i++ {
+	for i := range goroutines {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

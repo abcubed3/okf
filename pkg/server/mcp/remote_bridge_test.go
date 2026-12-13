@@ -17,7 +17,7 @@ func (f bridgeRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) 
 }
 
 func TestRemoteBridgeLifecycleAndReinit(t *testing.T) {
-	var callCount int32
+	var callCount atomic.Int32
 	var deleted atomic.Bool
 	var sawTraceparent atomic.Bool
 
@@ -32,7 +32,7 @@ func TestRemoteBridgeLifecycleAndReinit(t *testing.T) {
 				}
 				return &http.Response{StatusCode: http.StatusNoContent, Body: io.NopCloser(strings.NewReader(""))}, nil
 			}
-			n := atomic.AddInt32(&callCount, 1)
+			n := callCount.Add(1)
 			bodyBytes, _ := io.ReadAll(r.Body)
 			bodyStr := string(bodyBytes)
 

@@ -180,10 +180,7 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 	}
 
 	// 2. Setup parallel parsing workers
-	numWorkers := runtime.NumCPU()
-	if numWorkers > len(jobs) {
-		numWorkers = len(jobs)
-	}
+	numWorkers := min(runtime.NumCPU(), len(jobs))
 
 	jobsChan := make(chan fileJob, len(jobs))
 	resultsChan := make(chan *bundle.Concept, len(jobs))
@@ -191,7 +188,7 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 	var wg sync.WaitGroup
 	wg.Add(numWorkers)
 
-	for i := 0; i < numWorkers; i++ {
+	for range numWorkers {
 		go func() {
 			defer wg.Done()
 			for {

@@ -395,7 +395,6 @@ tags: [ecommerce, users]
 # Users Table
 Demographics information.`
 
-	
 	for b.Loop() {
 		r := strings.NewReader(input)
 		_, err := ParseConceptReader(r, "test.md", "test")
@@ -408,7 +407,7 @@ Demographics information.`
 func BenchmarkParseBundle(b *testing.B) {
 	dir := b.TempDir()
 	// Set up 50 concept files
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		path := filepath.Join(dir, fmt.Sprintf("concepts/concept-%d.md", i))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			b.Fatal(err)
@@ -419,7 +418,6 @@ func BenchmarkParseBundle(b *testing.B) {
 		}
 	}
 
-	
 	for b.Loop() {
 		_, err := ParseBundle(context.Background(), dir)
 		if err != nil {

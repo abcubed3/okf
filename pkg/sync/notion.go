@@ -68,8 +68,8 @@ func (t *rewriteBaseURLTransport) RoundTrip(req *http.Request) (*http.Response, 
 	if idx := strings.Index(t.baseURL, "://"); idx != -1 {
 		rest := t.baseURL[idx+3:]
 		clone.URL.Scheme = t.baseURL[:idx]
-		if slash := strings.Index(rest, "/"); slash != -1 {
-			clone.URL.Host = rest[:slash]
+		if before, _, ok := strings.Cut(rest, "/"); ok {
+			clone.URL.Host = before
 		} else {
 			clone.URL.Host = rest
 		}
@@ -235,10 +235,7 @@ func (c *NotionConnector) updatePage(ctx context.Context, pageID string, blocks 
 	}
 
 	for i := 0; i < len(blocks); i += notionMaxBlocksBatch {
-		end := i + notionMaxBlocksBatch
-		if end > len(blocks) {
-			end = len(blocks)
-		}
+		end := min(i+notionMaxBlocksBatch, len(blocks))
 		if _, err := c.sdk.Block.AppendChildren(ctx, notionapi.BlockID(pageID), &notionapi.AppendBlockChildrenRequest{
 			Children: blocks[i:end],
 		}); err != nil {
@@ -373,10 +370,8 @@ func buildNotionBlocks(concept *bundle.Concept) ([]notionapi.Block, error) {
 	}
 	var blocks []notionapi.Block
 	blocks = append(blocks, notionapi.CodeBlock{
-		BasicBlock: notionapi.BasicBlock{
-			Object: notionapi.ObjectTypeBlock,
-			Type:   notionapi.BlockTypeCode,
-		},
+		Object: notionapi.ObjectTypeBlock,
+		Type:   notionapi.BlockTypeCode,
 		Code: notionapi.Code{
 			Language: "yaml",
 			RichText: chunkNotionRichText(strings.TrimSpace(string(fmBytes))),
@@ -387,10 +382,8 @@ func buildNotionBlocks(concept *bundle.Concept) ([]notionapi.Block, error) {
 			continue
 		}
 		blocks = append(blocks, notionapi.ParagraphBlock{
-			BasicBlock: notionapi.BasicBlock{
-				Object: notionapi.ObjectTypeBlock,
-				Type:   notionapi.BlockTypeParagraph,
-			},
+			Object: notionapi.ObjectTypeBlock,
+			Type:   notionapi.BlockTypeParagraph,
 			Paragraph: notionapi.Paragraph{
 				RichText: []notionapi.RichText{
 					{Type: notionapi.ObjectTypeText, Text: &notionapi.Text{Content: chunk}},
@@ -420,10 +413,7 @@ func chunkString(s string, maxLen int) []string {
 	var out []string
 	runes := []rune(s)
 	for len(runes) > 0 {
-		n := maxLen
-		if len(runes) < n {
-			n = len(runes)
-		}
+		n := min(len(runes), maxLen)
 		out = append(out, string(runes[:n]))
 		runes = runes[n:]
 	}

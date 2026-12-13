@@ -198,7 +198,7 @@ func TestConceptParseError(t *testing.T) {
 
 func makeLargeTestBundle() *Bundle {
 	b := NewBundle("/tmp/test-bundle")
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		id := fmt.Sprintf("tables/concept-%d", i)
 		var typ string
 		if i%2 == 0 {

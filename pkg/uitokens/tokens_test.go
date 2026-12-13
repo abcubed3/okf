@@ -3,6 +3,7 @@ package uitokens
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"strconv"
@@ -101,12 +102,8 @@ func TestTokensCSS_WCAGAAContrast(t *testing.T) {
 
 	// Build effective dark theme map (inheriting non-overridden :root tokens).
 	effectiveDark := make(map[string]string, len(light))
-	for k, v := range light {
-		effectiveDark[k] = v
-	}
-	for k, v := range dark {
-		effectiveDark[k] = v
-	}
+	maps.Copy(effectiveDark, light)
+	maps.Copy(effectiveDark, dark)
 
 	type tokenPair struct {
 		name string

@@ -314,9 +314,7 @@ func (s *PreviewServer) StartWatcher(ctx context.Context) error {
 
 	reloadCh := make(chan struct{}, 1)
 
-	s.watcherWg.Add(1)
-	go func() {
-		defer s.watcherWg.Done()
+	s.watcherWg.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -333,11 +331,9 @@ func (s *PreviewServer) StartWatcher(ctx context.Context) error {
 				s.rebuild()
 			}
 		}
-	}()
+	})
 
-	s.watcherWg.Add(1)
-	go func() {
-		defer s.watcherWg.Done()
+	s.watcherWg.Go(func() {
 		var (
 			timer   *time.Timer
 			timerCh <-chan time.Time
@@ -394,7 +390,7 @@ func (s *PreviewServer) StartWatcher(ctx context.Context) error {
 				fmt.Fprintf(s.opts.LogWriter, "Watcher error: %v\n", watchErr)
 			}
 		}
-	}()
+	})
 
 	return nil
 }

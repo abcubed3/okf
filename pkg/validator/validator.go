@@ -671,7 +671,7 @@ func extractFootnoteLabels(body string) []string {
 
 	fenceChar := byte(0)
 	fenceLen := 0
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if fc, fl := parseCodeFence(trimmed); fc != 0 {
 			if fenceChar == 0 {

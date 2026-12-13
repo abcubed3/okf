@@ -769,10 +769,10 @@ func extractComputationFromBody(body string) string {
 			continue
 		}
 
-		if strings.HasPrefix(line, "    ") {
-			indentedLines = append(indentedLines, strings.TrimPrefix(line, "    "))
-		} else if strings.HasPrefix(line, "\t") {
-			indentedLines = append(indentedLines, strings.TrimPrefix(line, "\t"))
+		if after, ok := strings.CutPrefix(line, "    "); ok {
+			indentedLines = append(indentedLines, after)
+		} else if after, ok := strings.CutPrefix(line, "\t"); ok {
+			indentedLines = append(indentedLines, after)
 		} else if trimmed == "" {
 			if len(indentedLines) > 0 {
 				indentedLines = append(indentedLines, "")

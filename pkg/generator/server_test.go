@@ -228,8 +228,8 @@ func TestPreviewServer_SSELiveReloadOnMarkdownEdit(t *testing.T) {
 		outStr := outBuf.String()
 		if idx := strings.Index(outStr, "http://127.0.0.1:"); idx != -1 {
 			line := outStr[idx:]
-			if nl := strings.IndexByte(line, '\n'); nl != -1 {
-				baseURL = strings.TrimRight(strings.TrimSpace(line[:nl]), "/")
+			if before, _, ok := strings.Cut(line, "\n"); ok {
+				baseURL = strings.TrimRight(strings.TrimSpace(before), "/")
 				break
 			}
 		}

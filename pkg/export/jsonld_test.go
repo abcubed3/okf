@@ -81,7 +81,7 @@ Stores user accounts.
 	var verifiedDataset, verifiedWebAPI, verifiedArticle bool
 
 	for _, item := range graph.Graph {
-		m, ok := item.(map[string]interface{})
+		m, ok := item.(map[string]any)
 		if !ok {
 			t.Fatalf("expected graph item to be a map")
 		}
@@ -93,11 +93,11 @@ Stores user accounts.
 			if m["name"] != "Users Table" {
 				t.Errorf("expected Dataset name 'Users Table', got %v", m["name"])
 			}
-			vars, ok := m["variableMeasured"].([]interface{})
+			vars, ok := m["variableMeasured"].([]any)
 			if !ok || len(vars) != 2 {
 				t.Errorf("expected 2 columns in variableMeasured, got %v", m["variableMeasured"])
 			} else {
-				col1 := vars[0].(map[string]interface{})
+				col1 := vars[0].(map[string]any)
 				if col1["name"] != "id" || col1["valueReference"] != "integer" || col1["description"] != "Unique ID" {
 					t.Errorf("unexpected column 1 values: %v", col1)
 				}
@@ -150,7 +150,7 @@ func TestParseColumnsFromMarkdown(t *testing.T) {
 
 func makeLargeExportBundle() *bundle.Bundle {
 	b := bundle.NewBundle("/test-export")
-	for i := 0; i < 50; i++ {
+	for i := range 50 {
 		switch i % 3 {
 		case 0:
 			id := fmt.Sprintf("tables/users-%d", i)

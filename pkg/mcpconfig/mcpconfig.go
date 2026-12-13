@@ -108,7 +108,7 @@ func ParseScope(raw string) (Scope, error) {
 func ParseAgents(raw []string, env PathEnv) ([]Agent, error) {
 	var tokens []string
 	for _, item := range raw {
-		for _, part := range strings.Split(item, ",") {
+		for part := range strings.SplitSeq(item, ",") {
 			if trimmed := strings.ToLower(strings.TrimSpace(part)); trimmed != "" {
 				tokens = append(tokens, trimmed)
 			}

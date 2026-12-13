@@ -160,10 +160,7 @@ func renderTokenMonitor(w io.Writer, maxTokens int, res *assembly.AssemblyResult
 			pct = float64(node.Tokens) / float64(maxTokens)
 		}
 
-		filled := int(pct * float64(barWidth))
-		if filled > barWidth {
-			filled = barWidth
-		}
+		filled := min(int(pct*float64(barWidth)), barWidth)
 		empty := barWidth - filled
 
 		bar := strings.Repeat("█", filled) + strings.Repeat("░", empty)
@@ -176,10 +173,7 @@ func renderTokenMonitor(w io.Writer, maxTokens int, res *assembly.AssemblyResult
 	if maxTokens > 0 {
 		totalPct = float64(res.TotalTokens) / float64(maxTokens)
 	}
-	totalFilled := int(totalPct * float64(barWidth))
-	if totalFilled > barWidth {
-		totalFilled = barWidth
-	}
+	totalFilled := min(int(totalPct*float64(barWidth)), barWidth)
 	totalEmpty := barWidth - totalFilled
 
 	totalBar := strings.Repeat("█", totalFilled) + strings.Repeat("░", totalEmpty)

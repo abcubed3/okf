@@ -6,7 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,8 +48,7 @@ func TestStartWatcher_CoalescedBurstReloads(t *testing.T) {
 		reloadCount.Add(1)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	if err := srv.StartWatcher(ctx); err != nil {
 		t.Fatalf("StartWatcher failed: %v", err)
@@ -57,7 +56,7 @@ func TestStartWatcher_CoalescedBurstReloads(t *testing.T) {
 
 	const burstCount = 20
 	burstStart := time.Now()
-	for i := 0; i < burstCount; i++ {
+	for i := range burstCount {
 		name := fmt.Sprintf("burst_%02d.md", i)
 		writeConceptFile(
 			t,
@@ -84,7 +83,7 @@ func TestStartWatcher_CoalescedBurstReloads(t *testing.T) {
 		t.Fatalf("expected 1-2 coalesced reloads for %d rapid writes, got %d", burstCount, gotReloads)
 	}
 
-	for i := 0; i < burstCount; i++ {
+	for i := range burstCount {
 		id := fmt.Sprintf("burst_%02d", i)
 		_, got, err := srv.handleGetConcept(context.Background(), nil, GetConceptArgs{ID: id})
 		if err != nil {
@@ -120,8 +119,7 @@ func TestStartWatcher_MidReloadEditCapture(t *testing.T) {
 		}
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	if err := srv.StartWatcher(ctx); err != nil {
 		t.Fatalf("StartWatcher failed: %v", err)
@@ -201,7 +199,7 @@ func TestReloadBundle_PreservesSnapshotOnError(t *testing.T) {
 func createSyntheticBundle(tb testing.TB, count int) string {
 	tb.Helper()
 	dir := tb.TempDir()
-	for i := 0; i < count; i++ {
+	for i := range count {
 		next := (i + 1) % count
 		body := fmt.Sprintf(
 			"# Concept %03d\n\nSynthetic concept %03d linking to [Concept %03d](concept_%03d.md) for revenue analytics and latency testing.",
@@ -265,7 +263,7 @@ func BenchmarkConcurrentReadDuringReload(b *testing.B) {
 		<-doneCh
 
 		if len(latencies) > 0 {
-			sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+			slices.Sort(latencies)
 			idx := int(float64(len(latencies)-1) * 0.99)
 			p99 := latencies[idx]
 			b.ReportMetric(float64(p99.Nanoseconds())/1e3, "p99-us")
