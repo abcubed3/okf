@@ -2,7 +2,7 @@
 
 ## Overview
 
-Package `ai` (`github.com/abcubed3/okf/pkg/ai`) provides the generative AI integration layer for Open Knowledge Format (OKF) bundles using the Google Gemini SDK (`github.com/google/generative-ai-go/genai`). It supports two primary workflows over `github.com/abcubed3/okf/pkg/bundle` and `github.com/abcubed3/okf/pkg/assembly`:
+Package `ai` (`github.com/abcubed3/okf/pkg/ai`) provides the generative AI integration layer for Open Knowledge Format (OKF) bundles using the Google Gen AI SDK (`google.golang.org/genai`). It supports two primary workflows over `github.com/abcubed3/okf/pkg/bundle` and `github.com/abcubed3/okf/pkg/assembly`:
 
 1. **Grounded Question Answering (`AskBundle`)**: Scores bundle concepts against lexical query terms (`FindSeedConcepts`), assembles bounded bidirectional XML graph context around the selected seed concept, collects attested SQL definitions, and synthesizes an answer via Gemini (or returns a deterministic offline Markdown summary when no API key is configured).
 2. **Automated Concept Curation (`CurateConcepts`)**: Enriches raw harvested `*bundle.Concept` entries concurrently using schema-constrained JSON generation from Gemini, updating concept descriptions and Markdown bodies in place.
@@ -29,7 +29,7 @@ Package `ai` (`github.com/abcubed3/okf/pkg/ai`) provides the generative AI integ
 ## Side Effects
 
 - `[ask.go:AskBundle]` — Reads `GEMINI_API_KEY` and `GEMINI_MODEL` from process environment via `os.Getenv` when unset in `AskOptions`.
-- `[ask.go:AskBundle]` — Opens a Google Gemini client (`genai.NewClient`) and performs a network `GenerateContent` RPC when an API key is provided.
+- `[ask.go:AskBundle]` — Initializes a Google Gen AI client (`google.golang.org/genai` via `genai.NewClient`) and performs a network `Models.GenerateContent` request when an API key is provided.
 - `[curator.go:CurateConcepts]` — Reads `GEMINI_API_KEY` from process environment via `os.Getenv` when `opts.APIKey` is empty.
 - `[curator.go:CurateConcepts]` — Spawns up to 5 concurrent goroutines issuing network `GenerateContent` RPCs to the Google Gemini API.
 - `[curator.go:CurateConcepts]` — Mutates elements of the caller's `concepts` slice in place (`c.Frontmatter.Desc` and `c.Body`).

@@ -6,55 +6,60 @@ import (
 	"fmt"
 
 	"github.com/abcubed3/okf/pkg/bundle"
-	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
+	"google.golang.org/genai"
 )
 
 // LLMClassifier uses the Gemini API to extract structured YAML frontmatter metadata from raw markdown.
 type LLMClassifier struct {
 	client *genai.Client
-	model  *genai.GenerativeModel
+	model  string
+	config *genai.GenerateContentConfig
 }
 
 // NewLLMClassifier initializes a new Gemini-backed metadata classifier.
 func NewLLMClassifier(ctx context.Context, apiKey string) (*LLMClassifier, error) {
-	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
+	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+		APIKey:  apiKey,
+		Backend: genai.BackendGeminiAPI,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create genai client: %w", err)
 	}
 
 	// Use Gemini Flash for fast, low-cost structured outputs
-	model := client.GenerativeModel("gemini-1.5-flash")
-	model.ResponseMIMEType = "application/json"
-	model.ResponseSchema = &genai.Schema{
-		Type: genai.TypeObject,
-		Properties: map[string]*genai.Schema{
-			"type": {
-				Type:        genai.TypeString,
-				Description: "The concept type, e.g. 'Playbook', 'Database Table', 'API Endpoint', 'Metric', or 'Documentation'",
-			},
-			"title": {
-				Type:        genai.TypeString,
-				Description: "Human-readable title of the document",
-			},
-			"description": {
-				Type:        genai.TypeString,
-				Description: "Short summary description of the document's purpose",
-			},
-			"tags": {
-				Type: genai.TypeArray,
-				Items: &genai.Schema{
-					Type: genai.TypeString,
+	config := &genai.GenerateContentConfig{
+		ResponseMIMEType: "application/json",
+		ResponseSchema: &genai.Schema{
+			Type: genai.TypeObject,
+			Properties: map[string]*genai.Schema{
+				"type": {
+					Type:        genai.TypeString,
+					Description: "The concept type, e.g. 'Playbook', 'Database Table', 'API Endpoint', 'Metric', or 'Documentation'",
 				},
-				Description: "Labels for categorization and searching",
+				"title": {
+					Type:        genai.TypeString,
+					Description: "Human-readable title of the document",
+				},
+				"description": {
+					Type:        genai.TypeString,
+					Description: "Short summary description of the document's purpose",
+				},
+				"tags": {
+					Type: genai.TypeArray,
+					Items: &genai.Schema{
+						Type: genai.TypeString,
+					},
+					Description: "Labels for categorization and searching",
+				},
 			},
+			Required: []string{"type", "title", "description"},
 		},
-		Required: []string{"type", "title", "description"},
 	}
 
 	return &LLMClassifier{
 		client: client,
-		model:  model,
+		model:  "gemini-1.5-flash",
+		config: config,
 	}, nil
 }
 
@@ -67,19 +72,18 @@ func (c *LLMClassifier) Classify(ctx context.Context, title, body string) (bundl
 
 	prompt := fmt.Sprintf("Classify the following web documentation into an OKF Frontmatter metadata structure.\n\nTitle: %s\n\nContent:\n%s", title, body)
 
-	resp, err := c.model.GenerateContent(ctx, genai.Text(prompt))
+	resp, err := c.client.Models.GenerateContent(ctx, c.model, genai.Text(prompt), c.config)
 	if err != nil {
 		return bundle.Frontmatter{}, fmt.Errorf("generation error: %w", err)
 	}
 
-	if len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
+	if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil || len(resp.Candidates[0].Content.Parts) == 0 {
 		return bundle.Frontmatter{}, fmt.Errorf("empty response from LLM")
 	}
 
-	part := resp.Candidates[0].Content.Parts[0]
-	text, ok := part.(genai.Text)
-	if !ok {
-		return bundle.Frontmatter{}, fmt.Errorf("expected text response but got %T", part)
+	text := resp.Text()
+	if text == "" {
+		return bundle.Frontmatter{}, fmt.Errorf("expected text response from LLM")
 	}
 
 	var fm bundle.Frontmatter
@@ -90,7 +94,7 @@ func (c *LLMClassifier) Classify(ctx context.Context, title, body string) (bundl
 	return fm, nil
 }
 
-// Close closes the underlying client connection.
+// Close is retained for API compatibility; google.golang.org/genai uses HTTP and requires no explicit close.
 func (c *LLMClassifier) Close() error {
-	return c.client.Close()
+	return nil
 }

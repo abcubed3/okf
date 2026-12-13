@@ -11,8 +11,7 @@ import (
 	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/internal/links"
-	"github.com/google/generative-ai-go/genai"
-	"google.golang.org/api/option"
+	"google.golang.org/genai"
 )
 
 // AskOptions defines settings for answering questions over an OKF bundle.
@@ -285,13 +284,13 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 	}
 
 	// 3. Generative AI Answer Synthesis via Gemini
-	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
+	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+		APIKey:  apiKey,
+		Backend: genai.BackendGeminiAPI,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Gemini client: %w", err)
 	}
-	defer client.Close()
-
-	model := client.GenerativeModel(modelName)
 
 	prompt := fmt.Sprintf(`You are an authoritative AI Knowledge Steward answering questions about an organization's data, metrics, database schemas, and playbooks.
 You must answer STRICTLY based on the provided Open Knowledge Format (OKF) graph context below.
@@ -309,19 +308,19 @@ ASSEMBLED OKF CONTEXT:
 %s
 `, query, res.Context)
 
-	resp, err := model.GenerateContent(ctx, genai.Text(prompt))
+	resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate answer from Gemini: %w", err)
 	}
 
-	if len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
+	if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil || len(resp.Candidates[0].Content.Parts) == 0 {
 		return nil, fmt.Errorf("empty response received from Gemini")
 	}
 
 	var answerText strings.Builder
 	for _, part := range resp.Candidates[0].Content.Parts {
-		if txt, ok := part.(genai.Text); ok {
-			answerText.WriteString(string(txt))
+		if part != nil && !part.Thought && part.Text != "" {
+			answerText.WriteString(part.Text)
 		}
 	}
 
