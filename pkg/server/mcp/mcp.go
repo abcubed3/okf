@@ -48,15 +48,6 @@ type Server struct {
 	// Token is an optional authentication token for HTTP transport.
 	Token string
 
-	mu sync.RWMutex
-	// bundle is the parsed OKF Bundle.
-	bundle *bundle.Bundle
-	// graph is the built relationship graph of all concepts.
-	graph *assembly.ConceptGraph
-	// searchTexts caches the lowercase full text for each concept to speed up searches.
-	searchTexts map[string]string
-	// askBundle executes grounded Q&A against a bundle snapshot; defaults to ai.AskBundle when nil.
-	askBundle func(ctx context.Context, b *bundle.Bundle, query string, opts ai.AskOptions) (*ai.AskResult, error)
 	// snapshot holds the currently active immutable bundle snapshot for lock-free reads.
 	snapshot atomic.Pointer[bundleSnapshot]
 	// reloadMu serializes background and direct reloadBundle calls without blocking readers.
@@ -986,12 +977,6 @@ type AskKnowledgeBaseResult struct {
 
 // handleAskKnowledgeBase performs grounded Q&A over the OKF knowledge graph.
 func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRequest, args AskKnowledgeBaseArgs) (*sdk.CallToolResult, AskKnowledgeBaseResult, error) {
-	s.mu.RLock()
-	askFn := s.askBundle
-	s.mu.RUnlock()
-	if askFn == nil {
-		askFn = ai.AskBundle
-	}
 	snap := s.snapshot.Load()
 
 	seed := ""
@@ -1015,7 +1000,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		Graph:       snap.graph,
 	}
 
-	res, err := askFn(ctx, snap.bundle, args.Query, opts)
+	res, err := ai.AskBundle(ctx, snap.bundle, args.Query, opts)
 	if err != nil {
 		return nil, AskKnowledgeBaseResult{}, err
 	}
