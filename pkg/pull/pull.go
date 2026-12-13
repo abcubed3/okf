@@ -2,9 +2,9 @@
 package pull
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/internal/links"
 	"github.com/abcubed3/okf/pkg/markdown"
 )
@@ -32,19 +33,14 @@ func PullBundle(hubURI, host, apiKey string) error {
 		return err
 	}
 
-	apiURL := fmt.Sprintf("%s/api/concepts?bundle=%s", host, url.QueryEscape(bundleID))
-
-	req, err := http.NewRequest("GET", apiURL, nil)
+	pathAndQuery := fmt.Sprintf("/api/concepts?bundle=%s", url.QueryEscape(bundleID))
+	req, err := hubclient.NewRequest(context.Background(), http.MethodGet, host, pathAndQuery, apiKey, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		return err
 	}
 
 	fmt.Printf("Pulling OKF bundle '%s' from Hub...\n", bundleID)
-	client := &http.Client{Timeout: 10 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := hubclient.Do(nil, req, 10*time.Second)
 	if err != nil {
 		return fmt.Errorf("network error during pull: %w", err)
 	}
@@ -54,7 +50,7 @@ func PullBundle(hubURI, host, apiKey string) error {
 		return fmt.Errorf("hub returned error code: %d", resp.StatusCode)
 	}
 
-	bodyBytes, err := io.ReadAll(resp.Body)
+	bodyBytes, err := hubclient.ReadBounded(resp.Body, hubclient.MaxResponseBytes)
 	if err != nil {
 		return fmt.Errorf("failed to read hub response: %w", err)
 	}

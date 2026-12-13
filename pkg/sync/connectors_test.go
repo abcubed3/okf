@@ -2,15 +2,28 @@ package sync
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/ctreminiom/go-atlassian/v2/pkg/infra/models"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 type syncRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -241,4 +254,1048 @@ func TestJiraOptInCreateAndSearchJQL(t *testing.T) {
 	if !usedSearchJQL {
 		t.Errorf("expected Jira Pull to use /rest/api/3/search/jql")
 	}
+}
+
+func testConfluenceStorageHTML(t *testing.T, title, body string) string {
+	t.Helper()
+	htmlStr, err := buildConfluenceStorage(&bundle.Concept{
+		ID: "test/concept",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Metric",
+			Title: title,
+		},
+		Body: body,
+	})
+	if err != nil {
+		t.Fatalf("buildConfluenceStorage failed: %v", err)
+	}
+	return htmlStr
+}
+
+func testJiraADF(t *testing.T, title, body string) *models.CommentNodeScheme {
+	t.Helper()
+	adf, err := buildJiraADF(&bundle.Concept{
+		ID: "test/concept",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Metric",
+			Title: title,
+		},
+		Body: body,
+	})
+	if err != nil {
+		t.Fatalf("buildJiraADF failed: %v", err)
+	}
+	return adf
+}
+
+func TestConfluencePull500PagesInlinePropsAndShortCircuit(t *testing.T) {
+	const (
+		totalPages = 500
+		pageSize   = 50
+		numBatches = totalPages / pageSize
+	)
+
+	dir := t.TempDir()
+	sm := NewStateManager(dir)
+
+	// Pre-populate 249 tracked pages (indices 0..248):
+	// - 0..247 are unchanged (version 1)
+	// - 248 is modified remotely (local rev 1, remote version 2)
+	// Indices 249..498 are unrelated pages with empty metadata.properties: {}
+	// Index 499 is a newly adopted untracked page with inline okf_concept_id
+	for i := 0; i < 249; i++ {
+		conceptID := fmt.Sprintf("concepts/tracked-%d", i)
+		pageID := fmt.Sprintf("page-%d", i)
+		sm.SetExternalID(conceptID, "confluence", pageID)
+		sm.SetRemoteRevision(conceptID, "confluence", "1")
+	}
+
+	modifiedHTML := testConfluenceStorageHTML(t, "Modified Tracked", "Updated Confluence body")
+	adoptedHTML := testConfluenceStorageHTML(t, "Adopted Concept", "Externally created Confluence page")
+	unchangedHTML := testConfluenceStorageHTML(t, "Unchanged", "No changes")
+
+	var searchReqs atomic.Int32
+	var propReqs atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/property/okf_concept_id") {
+			propReqs.Add(1)
+			http.Error(w, "unexpected property GET", http.StatusInternalServerError)
+			return
+		}
+		if r.URL.Path != "/wiki/rest/api/content/search" {
+			http.NotFound(w, r)
+			return
+		}
+		searchReqs.Add(1)
+
+		expand := r.URL.Query().Get("expand")
+		if !strings.Contains(expand, "metadata.properties.okf_concept_id") {
+			t.Errorf("expected expand query to include metadata.properties.okf_concept_id, got %q", expand)
+		}
+
+		batch := 0
+		if cur := r.URL.Query().Get("cursor"); cur != "" {
+			var err error
+			batch, err = strconv.Atoi(strings.TrimPrefix(cur, "batch-"))
+			if err != nil {
+				t.Errorf("unexpected cursor %q: %v", cur, err)
+			}
+		}
+
+		results := make([]map[string]interface{}, 0, pageSize)
+		start := batch * pageSize
+		for i := start; i < start+pageSize; i++ {
+			pageID := fmt.Sprintf("page-%d", i)
+			ver := 1
+			storage := unchangedHTML
+			props := map[string]interface{}{}
+
+			switch {
+			case i < 248:
+				// Unchanged tracked page
+				props["okf_concept_id"] = map[string]interface{}{
+					"value": map[string]interface{}{"concept_id": fmt.Sprintf("concepts/tracked-%d", i)},
+				}
+			case i == 248:
+				// Modified tracked page
+				ver = 2
+				storage = modifiedHTML
+				props["okf_concept_id"] = map[string]interface{}{
+					"value": map[string]interface{}{"concept_id": "concepts/tracked-248"},
+				}
+			case i == 499:
+				// Newly adopted untracked page with inline okf_concept_id
+				storage = adoptedHTML
+				props["okf_concept_id"] = map[string]interface{}{
+					"value": map[string]interface{}{"concept_id": "concepts/adopted-499"},
+				}
+			default:
+				// Unrelated page with empty metadata.properties
+			}
+
+			results = append(results, map[string]interface{}{
+				"id":      pageID,
+				"type":    "page",
+				"title":   fmt.Sprintf("Page %d", i),
+				"version": map[string]interface{}{"number": ver},
+				"body": map[string]interface{}{
+					"storage": map[string]interface{}{
+						"value":          storage,
+						"representation": "storage",
+					},
+				},
+				"metadata": map[string]interface{}{
+					"properties": props,
+				},
+			})
+		}
+
+		links := map[string]interface{}{}
+		if batch+1 < numBatches {
+			links["next"] = fmt.Sprintf("/rest/api/content/search?cursor=batch-%d&limit=%d", batch+1, pageSize)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"results": results,
+			"_links":  links,
+		})
+	}))
+	defer server.Close()
+
+	cc := NewConfluenceConnector(sm)
+	cc.client = newRateLimitedClient(server.Client(), 0)
+	cfg := &Config{}
+	cfg.Connectors.Confluence = &ConfluenceConfig{
+		BaseURL:  server.URL + "/wiki/rest/api",
+		Token:    "tok",
+		SpaceKey: "ENG",
+	}
+	if err := cc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+
+	pulled, err := cc.Pull(context.Background())
+	if err != nil {
+		t.Fatalf("Pull failed: %v", err)
+	}
+
+	if got := searchReqs.Load(); got != numBatches {
+		t.Errorf("expected exactly %d search requests, got %d", numBatches, got)
+	}
+	if got := propReqs.Load(); got != 0 {
+		t.Errorf("expected 0 /property/okf_concept_id requests, got %d", got)
+	}
+	if len(pulled) != 2 {
+		t.Fatalf("expected 2 pulled concepts (1 modified + 1 adopted), got %d", len(pulled))
+	}
+
+	pulledByID := make(map[string]*bundle.Concept, len(pulled))
+	for _, c := range pulled {
+		pulledByID[c.ID] = c
+	}
+	if c, ok := pulledByID["concepts/tracked-248"]; !ok || !strings.Contains(c.Body, "Updated Confluence body") {
+		t.Errorf("expected modified concept concepts/tracked-248 to be pulled, got %+v", pulledByID["concepts/tracked-248"])
+	}
+	if c, ok := pulledByID["concepts/adopted-499"]; !ok || !strings.Contains(c.Body, "Externally created Confluence page") {
+		t.Errorf("expected adopted concept concepts/adopted-499 to be pulled, got %+v", pulledByID["concepts/adopted-499"])
+	}
+	if rev := sm.GetRemoteRevision("concepts/tracked-248", "confluence"); rev != "2" {
+		t.Errorf("expected updated remote revision '2' for concepts/tracked-248, got %q", rev)
+	}
+	if ext := sm.GetExternalID("concepts/adopted-499", "confluence"); ext != "page-499" {
+		t.Errorf("expected adopted external ID 'page-499', got %q", ext)
+	}
+	if rev := sm.GetRemoteRevision("concepts/adopted-499", "confluence"); rev != "1" {
+		t.Errorf("expected adopted remote revision '1', got %q", rev)
+	}
+}
+
+func TestJiraPull500IssuesInlinePropsAndShortCircuit(t *testing.T) {
+	const (
+		totalIssues = 500
+		pageSize    = 50
+		numBatches  = totalIssues / pageSize
+	)
+
+	dir := t.TempDir()
+	sm := NewStateManager(dir)
+
+	const (
+		unchangedUpdatedWire = "2026-11-14T10:00:00.000+0000"
+		modifiedUpdatedWire  = "2026-11-14T12:00:00.000+0000"
+		unchangedUpdatedRev  = "2026-11-14T10:00:00Z"
+		modifiedUpdatedRev   = "2026-11-14T12:00:00Z"
+	)
+
+	// Pre-populate 249 tracked issues (indices 0..248):
+	// - 0..247 are unchanged
+	// - 248 is modified remotely
+	// Indices 249..498 are unrelated issues with empty properties: {}
+	// Index 499 is a newly adopted untracked issue with inline okf_concept_id
+	for i := 0; i < 249; i++ {
+		conceptID := fmt.Sprintf("concepts/tracked-%d", i)
+		issueKey := fmt.Sprintf("ENG-%d", i+1)
+		sm.SetExternalID(conceptID, "jira", issueKey)
+		sm.SetRemoteRevision(conceptID, "jira", unchangedUpdatedRev)
+	}
+
+	modifiedADF := testJiraADF(t, "Modified Jira Concept", "Updated Jira description")
+	adoptedADF := testJiraADF(t, "Adopted Jira Concept", "Externally created Jira issue")
+	unchangedADF := testJiraADF(t, "Unchanged", "No changes")
+
+	var searchReqs atomic.Int32
+	var propReqs atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/properties/okf_concept_id") {
+			propReqs.Add(1)
+			http.Error(w, "unexpected property GET", http.StatusInternalServerError)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/rest/api/3/search/jql" {
+			http.NotFound(w, r)
+			return
+		}
+		searchReqs.Add(1)
+
+		var reqBody struct {
+			JQL           string   `json:"jql"`
+			MaxResults    int      `json:"maxResults"`
+			Fields        []string `json:"fields"`
+			Properties    []string `json:"properties"`
+			NextPageToken string   `json:"nextPageToken"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&reqBody); err != nil {
+			t.Errorf("failed to decode SearchJQL request body: %v", err)
+		}
+		if len(reqBody.Properties) != 1 || reqBody.Properties[0] != "okf_concept_id" {
+			t.Errorf("expected properties [\"okf_concept_id\"] in POST /rest/api/3/search/jql body, got %v", reqBody.Properties)
+		}
+
+		batch := 0
+		if reqBody.NextPageToken != "" {
+			var err error
+			batch, err = strconv.Atoi(strings.TrimPrefix(reqBody.NextPageToken, "token-"))
+			if err != nil {
+				t.Errorf("unexpected nextPageToken %q: %v", reqBody.NextPageToken, err)
+			}
+		}
+
+		issues := make([]map[string]interface{}, 0, pageSize)
+		start := batch * pageSize
+		for i := start; i < start+pageSize; i++ {
+			issueKey := fmt.Sprintf("ENG-%d", i+1)
+			updated := unchangedUpdatedWire
+			desc := unchangedADF
+			props := map[string]interface{}{}
+
+			switch {
+			case i < 248:
+				props["okf_concept_id"] = map[string]interface{}{"concept_id": fmt.Sprintf("concepts/tracked-%d", i)}
+			case i == 248:
+				updated = modifiedUpdatedWire
+				desc = modifiedADF
+				props["okf_concept_id"] = map[string]interface{}{"concept_id": "concepts/tracked-248"}
+			case i == 499:
+				desc = adoptedADF
+				props["okf_concept_id"] = map[string]interface{}{"concept_id": "concepts/adopted-499"}
+			default:
+				// Unrelated issue with empty properties
+			}
+
+			issues = append(issues, map[string]interface{}{
+				"key": issueKey,
+				"fields": map[string]interface{}{
+					"summary":     fmt.Sprintf("Issue %d", i+1),
+					"updated":     updated,
+					"description": desc,
+				},
+				"properties": props,
+			})
+		}
+
+		nextToken := ""
+		if batch+1 < numBatches {
+			nextToken = fmt.Sprintf("token-%d", batch+1)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"issues":        issues,
+			"nextPageToken": nextToken,
+		})
+	}))
+	defer server.Close()
+
+	jc := NewJiraConnector(sm)
+	jc.client = newRateLimitedClient(server.Client(), 0)
+	cfg := &Config{}
+	cfg.Connectors.Jira = &JiraConfig{
+		BaseURL:    server.URL + "/rest/api/3",
+		Token:      "tok",
+		ProjectKey: "ENG",
+	}
+	if err := jc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+
+	pulled, err := jc.Pull(context.Background())
+	if err != nil {
+		t.Fatalf("Pull failed: %v", err)
+	}
+
+	if got := searchReqs.Load(); got != numBatches {
+		t.Errorf("expected exactly %d search requests, got %d", numBatches, got)
+	}
+	if got := propReqs.Load(); got != 0 {
+		t.Errorf("expected 0 /properties/okf_concept_id requests, got %d", got)
+	}
+	if len(pulled) != 2 {
+		t.Fatalf("expected 2 pulled concepts (1 modified + 1 adopted), got %d", len(pulled))
+	}
+
+	pulledByID := make(map[string]*bundle.Concept, len(pulled))
+	for _, c := range pulled {
+		pulledByID[c.ID] = c
+	}
+	if c, ok := pulledByID["concepts/tracked-248"]; !ok || !strings.Contains(c.Body, "Updated Jira description") {
+		t.Errorf("expected modified concept concepts/tracked-248 to be pulled, got %+v", pulledByID["concepts/tracked-248"])
+	}
+	if c, ok := pulledByID["concepts/adopted-499"]; !ok || !strings.Contains(c.Body, "Externally created Jira issue") {
+		t.Errorf("expected adopted concept concepts/adopted-499 to be pulled, got %+v", pulledByID["concepts/adopted-499"])
+	}
+	if rev := sm.GetRemoteRevision("concepts/tracked-248", "jira"); rev != modifiedUpdatedRev {
+		t.Errorf("expected updated remote revision %q for concepts/tracked-248, got %q", modifiedUpdatedRev, rev)
+	}
+	if ext := sm.GetExternalID("concepts/adopted-499", "jira"); ext != "ENG-500" {
+		t.Errorf("expected adopted external ID 'ENG-500', got %q", ext)
+	}
+	if rev := sm.GetRemoteRevision("concepts/adopted-499", "jira"); rev != unchangedUpdatedRev {
+		t.Errorf("expected adopted remote revision %q, got %q", unchangedUpdatedRev, rev)
+	}
+}
+
+func TestConfluencePullFallbackWithoutInlineProps(t *testing.T) {
+	dir := t.TempDir()
+	sm := NewStateManager(dir)
+	sm.SetExternalID("concepts/tracked-1", "confluence", "page-tracked")
+	sm.SetRemoteRevision("concepts/tracked-1", "confluence", "1")
+
+	adoptedHTML := testConfluenceStorageHTML(t, "Fallback Adopted", "Loaded via fallback property GET")
+	var propReqs atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/wiki/rest/api/content/search":
+			// Deliberately omit metadata.properties to simulate older servers or minimal mocks
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"results": []map[string]interface{}{
+					{
+						"id":      "page-tracked",
+						"type":    "page",
+						"version": map[string]interface{}{"number": 1},
+						"body":    map[string]interface{}{"storage": map[string]interface{}{"value": adoptedHTML}},
+					},
+					{
+						"id":      "page-fallback",
+						"type":    "page",
+						"version": map[string]interface{}{"number": 3},
+						"body":    map[string]interface{}{"storage": map[string]interface{}{"value": adoptedHTML}},
+					},
+				},
+			})
+		case r.URL.Path == "/wiki/rest/api/content/page-fallback/property/okf_concept_id":
+			propReqs.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"key":   "okf_concept_id",
+				"value": "concepts/fallback-adopted",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	cc := NewConfluenceConnector(sm)
+	cc.client = newRateLimitedClient(server.Client(), 0)
+	cfg := &Config{}
+	cfg.Connectors.Confluence = &ConfluenceConfig{
+		BaseURL:  server.URL + "/wiki/rest/api",
+		Token:    "tok",
+		SpaceKey: "ENG",
+	}
+	if err := cc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+
+	pulled, err := cc.Pull(context.Background())
+	if err != nil {
+		t.Fatalf("Pull failed: %v", err)
+	}
+	if got := propReqs.Load(); got != 1 {
+		t.Errorf("expected exactly 1 fallback property GET (for untracked page only), got %d", got)
+	}
+	if len(pulled) != 1 || pulled[0].ID != "concepts/fallback-adopted" {
+		t.Fatalf("expected concepts/fallback-adopted to be pulled via fallback, got %+v", pulled)
+	}
+	if ext := sm.GetExternalID("concepts/fallback-adopted", "confluence"); ext != "page-fallback" {
+		t.Errorf("expected external ID 'page-fallback', got %q", ext)
+	}
+}
+
+func TestJiraPullFallbackWithoutInlineProps(t *testing.T) {
+	dir := t.TempDir()
+	sm := NewStateManager(dir)
+	const (
+		revWire = "2026-11-14T10:00:00.000+0000"
+		rev     = "2026-11-14T10:00:00Z"
+	)
+	sm.SetExternalID("concepts/tracked-1", "jira", "ENG-1")
+	sm.SetRemoteRevision("concepts/tracked-1", "jira", rev)
+
+	adoptedADF := testJiraADF(t, "Fallback Jira", "Loaded via fallback property GET")
+	var propReqs atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/rest/api/3/search/jql":
+			// Deliberately omit properties field to trigger fallback
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"issues": []map[string]interface{}{
+					{
+						"key": "ENG-1",
+						"fields": map[string]interface{}{
+							"summary":     "Tracked",
+							"updated":     revWire,
+							"description": adoptedADF,
+						},
+					},
+					{
+						"key": "ENG-2",
+						"fields": map[string]interface{}{
+							"summary":     "Fallback",
+							"updated":     revWire,
+							"description": adoptedADF,
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/rest/api/3/issue/ENG-2/properties/okf_concept_id":
+			propReqs.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"key":   "okf_concept_id",
+				"value": map[string]interface{}{"concept_id": "concepts/jira-fallback"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	jc := NewJiraConnector(sm)
+	jc.client = newRateLimitedClient(server.Client(), 0)
+	cfg := &Config{}
+	cfg.Connectors.Jira = &JiraConfig{
+		BaseURL:    server.URL + "/rest/api/3",
+		Token:      "tok",
+		ProjectKey: "ENG",
+	}
+	if err := jc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+
+	pulled, err := jc.Pull(context.Background())
+	if err != nil {
+		t.Fatalf("Pull failed: %v", err)
+	}
+	if got := propReqs.Load(); got != 1 {
+		t.Errorf("expected exactly 1 fallback property GET (for untracked issue only), got %d", got)
+	}
+	if len(pulled) != 1 || pulled[0].ID != "concepts/jira-fallback" {
+		t.Fatalf("expected concepts/jira-fallback to be pulled via fallback, got %+v", pulled)
+	}
+	if ext := sm.GetExternalID("concepts/jira-fallback", "jira"); ext != "ENG-2" {
+		t.Errorf("expected external ID 'ENG-2', got %q", ext)
+	}
+}
+
+func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
+	const (
+		totalItems = 500
+		pageSize   = 50
+		numBatches = totalItems / pageSize
+	)
+
+	t.Run("Confluence", func(t *testing.T) {
+		t.Parallel()
+		sm := NewStateManager(t.TempDir())
+		for i := 0; i < totalItems; i++ {
+			sm.SetExternalID(fmt.Sprintf("concepts/c-%d", i), "confluence", fmt.Sprintf("p-%d", i))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/c-%d", i), "confluence", "1")
+		}
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			batch := 0
+			if cur := r.URL.Query().Get("cursor"); cur != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(cur, "b-"))
+			}
+			results := make([]map[string]interface{}, 0, pageSize)
+			for i := batch * pageSize; i < (batch+1)*pageSize; i++ {
+				results = append(results, map[string]interface{}{
+					"id":      fmt.Sprintf("p-%d", i),
+					"type":    "page",
+					"version": map[string]interface{}{"number": 1},
+					"metadata": map[string]interface{}{
+						"properties": map[string]interface{}{
+							"okf_concept_id": map[string]interface{}{"value": fmt.Sprintf("concepts/c-%d", i)},
+						},
+					},
+				})
+			}
+			links := map[string]interface{}{}
+			if batch+1 < numBatches {
+				links["next"] = fmt.Sprintf("/rest/api/content/search?cursor=b-%d&limit=%d", batch+1, pageSize)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"results": results,
+				"_links":  links,
+			})
+		}))
+		defer server.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.client = newRateLimitedClient(server.Client(), 5.0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{
+			BaseURL:  server.URL + "/wiki/rest/api",
+			Token:    "tok",
+			SpaceKey: "ENG",
+		}
+		if err := cc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := cc.Pull(context.Background())
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for unchanged pages, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != numBatches {
+			t.Errorf("expected %d HTTP requests, got %d", numBatches, got)
+		}
+		if elapsed >= 3*time.Second {
+			t.Errorf("expected 500-item idle Confluence pull at 5.0 req/s to complete in <3s, took %v", elapsed)
+		}
+	})
+
+	t.Run("Jira", func(t *testing.T) {
+		t.Parallel()
+		const (
+			revWire = "2026-11-14T10:00:00.000+0000"
+			rev     = "2026-11-14T10:00:00Z"
+		)
+		sm := NewStateManager(t.TempDir())
+		for i := 0; i < totalItems; i++ {
+			sm.SetExternalID(fmt.Sprintf("concepts/j-%d", i), "jira", fmt.Sprintf("ENG-%d", i+1))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/j-%d", i), "jira", rev)
+		}
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			var reqBody struct {
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			batch := 0
+			if reqBody.NextPageToken != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(reqBody.NextPageToken, "t-"))
+			}
+			issues := make([]map[string]interface{}, 0, pageSize)
+			for i := batch * pageSize; i < (batch+1)*pageSize; i++ {
+				issues = append(issues, map[string]interface{}{
+					"key": fmt.Sprintf("ENG-%d", i+1),
+					"fields": map[string]interface{}{
+						"summary": fmt.Sprintf("Issue %d", i+1),
+						"updated": revWire,
+					},
+					"properties": map[string]interface{}{
+						"okf_concept_id": map[string]interface{}{"concept_id": fmt.Sprintf("concepts/j-%d", i)},
+					},
+				})
+			}
+			nextToken := ""
+			if batch+1 < numBatches {
+				nextToken = fmt.Sprintf("t-%d", batch+1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"issues":        issues,
+				"nextPageToken": nextToken,
+			})
+		}))
+		defer server.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.client = newRateLimitedClient(server.Client(), 5.0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{
+			BaseURL:    server.URL + "/rest/api/3",
+			Token:      "tok",
+			ProjectKey: "ENG",
+		}
+		if err := jc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := jc.Pull(context.Background())
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for unchanged issues, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != numBatches {
+			t.Errorf("expected %d HTTP requests, got %d", numBatches, got)
+		}
+		if elapsed >= 3*time.Second {
+			t.Errorf("expected 500-item idle Jira pull at 5.0 req/s to complete in <3s, took %v", elapsed)
+		}
+	})
+}
+
+// initBareGitRepoWithMain creates a local bare git repository with an initial commit on branch "main".
+func initBareGitRepoWithMain(t *testing.T) string {
+	t.Helper()
+
+	bareDir := filepath.Join(t.TempDir(), "remote.git")
+	bareRepo, err := git.PlainInit(bareDir, true)
+	if err != nil {
+		t.Fatalf("failed to init bare repo: %v", err)
+	}
+	if err := bareRepo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName("main"))); err != nil {
+		t.Fatalf("failed to set bare repo HEAD to main: %v", err)
+	}
+
+	seedDir := filepath.Join(t.TempDir(), "seed")
+	seedRepo, err := git.PlainInit(seedDir, false)
+	if err != nil {
+		t.Fatalf("failed to init seed repo: %v", err)
+	}
+	if _, err := seedRepo.CreateRemote(&config.RemoteConfig{
+		Name: "origin",
+		URLs: []string{bareDir},
+	}); err != nil {
+		t.Fatalf("failed to add origin remote: %v", err)
+	}
+
+	readmePath := filepath.Join(seedDir, "README.md")
+	if err := os.WriteFile(readmePath, []byte("# Test Repo\n"), 0644); err != nil {
+		t.Fatalf("failed to write seed README: %v", err)
+	}
+	w, err := seedRepo.Worktree()
+	if err != nil {
+		t.Fatalf("failed to get seed worktree: %v", err)
+	}
+	if _, err := w.Add("README.md"); err != nil {
+		t.Fatalf("failed to stage README: %v", err)
+	}
+	commitHash, err := w.Commit("initial commit", &git.CommitOptions{
+		Author: &object.Signature{
+			Name:  "Test",
+			Email: "test@example.com",
+			When:  time.Now(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to commit seed: %v", err)
+	}
+
+	mainRef := plumbing.NewHashReference(plumbing.NewBranchReferenceName("main"), commitHash)
+	if err := seedRepo.Storer.SetReference(mainRef); err != nil {
+		t.Fatalf("failed to create main ref: %v", err)
+	}
+	if err := seedRepo.Push(&git.PushOptions{
+		RemoteName: "origin",
+		RefSpecs:   []config.RefSpec{"refs/heads/main:refs/heads/main"},
+	}); err != nil {
+		t.Fatalf("failed to push main to bare repo: %v", err)
+	}
+
+	return bareDir
+}
+
+func TestGitConnectorIsolatedTempDir(t *testing.T) {
+	bareRepo := initBareGitRepoWithMain(t)
+	isolatedTmp := t.TempDir()
+	t.Setenv("TMPDIR", isolatedTmp)
+
+	// Pre-create the legacy deterministic temp directory with a marker file.
+	h := sha256.Sum256([]byte(bareRepo))
+	predictableDir := filepath.Join(isolatedTmp, "okf-sync-git-"+hex.EncodeToString(h[:])[:12])
+	if err := os.MkdirAll(predictableDir, 0755); err != nil {
+		t.Fatalf("failed to create predictable dir: %v", err)
+	}
+	markerPath := filepath.Join(predictableDir, "marker.txt")
+	if err := os.WriteFile(markerPath, []byte("preexisting-marker"), 0644); err != nil {
+		t.Fatalf("failed to write marker: %v", err)
+	}
+
+	gc := NewGitConnector(NewStateManager(t.TempDir()))
+	cfg := &Config{}
+	cfg.Connectors.Git = &GitConfig{
+		Repo:   bareRepo,
+		Branch: "main",
+	}
+
+	if err := gc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+	cloneDir := gc.clonePath
+	if cloneDir == "" || cloneDir == predictableDir {
+		t.Fatalf("expected isolated temp dir different from %q, got %q", predictableDir, cloneDir)
+	}
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(cloneDir)
+		if err != nil {
+			t.Fatalf("failed to stat clone dir: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0700 {
+			t.Errorf("expected clone dir permissions 0700, got %o", perm)
+		}
+	}
+
+	// Legacy deterministic dir and its marker file must be untouched.
+	gotMarker, err := os.ReadFile(markerPath)
+	if err != nil || string(gotMarker) != "preexisting-marker" {
+		t.Fatalf("expected marker.txt to remain intact, got %q (err=%v)", string(gotMarker), err)
+	}
+
+	// Close must clean up the temporary clone directory without touching predictableDir.
+	if err := gc.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if _, err := os.Stat(cloneDir); !os.IsNotExist(err) {
+		t.Errorf("expected clone dir %q to be removed on Close, stat err=%v", cloneDir, err)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Errorf("expected marker.txt to still exist after Close, err=%v", err)
+	}
+}
+
+func TestGitConnectorValidPushAndPull(t *testing.T) {
+	for _, subpath := range []string{"", "concepts", "docs/concepts"} {
+		t.Run("subpath="+subpath, func(t *testing.T) {
+			bareRepo := initBareGitRepoWithMain(t)
+			cfg := &Config{}
+			cfg.Connectors.Git = &GitConfig{
+				Repo:   bareRepo,
+				Branch: "main",
+				Path:   subpath,
+			}
+
+			pusher := NewGitConnector(NewStateManager(t.TempDir()))
+			if err := pusher.Initialize(context.Background(), cfg); err != nil {
+				t.Fatalf("pusher Initialize failed: %v", err)
+			}
+			defer func() { _ = pusher.Close() }()
+
+			concept := &bundle.Concept{
+				ID:   "tables/users",
+				Path: "tables/users.md",
+				Frontmatter: bundle.Frontmatter{
+					Type:  "Table",
+					Title: "Users",
+				},
+				Body: "Stores user records.\n",
+			}
+			if err := pusher.Push(context.Background(), []*bundle.Concept{concept}); err != nil {
+				t.Fatalf("Push failed: %v", err)
+			}
+
+			puller := NewGitConnector(NewStateManager(t.TempDir()))
+			if err := puller.Initialize(context.Background(), cfg); err != nil {
+				t.Fatalf("puller Initialize failed: %v", err)
+			}
+			defer func() { _ = puller.Close() }()
+
+			pulled, err := puller.Pull(context.Background())
+			if err != nil {
+				t.Fatalf("Pull failed: %v", err)
+			}
+			if len(pulled) != 1 {
+				t.Fatalf("expected 1 pulled concept, got %d", len(pulled))
+			}
+			if pulled[0].Frontmatter.Title != "Users" || !strings.Contains(pulled[0].Body, "Stores user records.") {
+				t.Errorf("unexpected pulled concept: %+v", pulled[0])
+			}
+		})
+	}
+}
+
+func TestGitConnectorPathTraversalRejected(t *testing.T) {
+	bareRepo := initBareGitRepoWithMain(t)
+	isolatedTmp := t.TempDir()
+	t.Setenv("TMPDIR", isolatedTmp)
+
+	badSubpaths := []string{
+		"../okf-escaped-canary",
+		"docs/../../escape",
+		"/tmp/okf-abs-escape",
+		".",
+		"./",
+		".git",
+		".git/hooks",
+		"docs/../.git",
+	}
+
+	for _, bad := range badSubpaths {
+		t.Run("Initialize_bad_subpath="+bad, func(t *testing.T) {
+			gc := NewGitConnector(NewStateManager(t.TempDir()))
+			cfg := &Config{}
+			cfg.Connectors.Git = &GitConfig{
+				Repo:   bareRepo,
+				Branch: "main",
+				Path:   bad,
+			}
+			if err := gc.Initialize(context.Background(), cfg); err == nil {
+				_ = gc.Close()
+				t.Fatalf("expected Initialize to reject subpath %q", bad)
+			}
+		})
+	}
+
+	// Initialize validly, then test Push and Pull with mutated unsafe subpaths and unsafe concept paths.
+	gc := NewGitConnector(NewStateManager(t.TempDir()))
+	cfg := &Config{}
+	cfg.Connectors.Git = &GitConfig{
+		Repo:   bareRepo,
+		Branch: "main",
+		Path:   "concepts",
+	}
+	if err := gc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+	defer func() { _ = gc.Close() }()
+
+	gitConfigBefore, err := os.ReadFile(filepath.Join(gc.clonePath, ".git", "config"))
+	if err != nil {
+		t.Fatalf("failed to read .git/config: %v", err)
+	}
+
+	for _, bad := range badSubpaths {
+		t.Run("Push_and_Pull_mutated_subpath="+bad, func(t *testing.T) {
+			gc.config.Path = bad
+			defer func() { gc.config.Path = "concepts" }()
+
+			c := &bundle.Concept{
+				ID:          "canary",
+				Path:        "canary.md",
+				Frontmatter: bundle.Frontmatter{Type: "Table", Title: "Canary"},
+				Body:        "escaped",
+			}
+			if err := gc.Push(context.Background(), []*bundle.Concept{c}); err == nil {
+				t.Errorf("expected Push to reject subpath %q", bad)
+			}
+			if _, err := gc.Pull(context.Background()); err == nil {
+				t.Errorf("expected Pull to reject subpath %q", bad)
+			}
+		})
+	}
+
+	badConceptPaths := []string{
+		"",
+		"   ",
+		".",
+		"./",
+		"../escape.md",
+		"../../okf-escaped-canary/canary.md",
+		"/tmp/okf-abs-canary.md",
+		".git/config",
+		"sub/../../.git/config",
+	}
+	for _, bad := range badConceptPaths {
+		t.Run("Push_bad_concept_path="+bad, func(t *testing.T) {
+			c := &bundle.Concept{
+				ID:          "bad",
+				Path:        bad,
+				Frontmatter: bundle.Frontmatter{Type: "Table", Title: "Bad"},
+				Body:        "malicious",
+			}
+			if err := gc.Push(context.Background(), []*bundle.Concept{c}); err == nil {
+				t.Errorf("expected Push to reject concept path %q", bad)
+			}
+		})
+	}
+
+	if _, err := os.Stat(filepath.Join(isolatedTmp, "okf-escaped-canary")); !os.IsNotExist(err) {
+		t.Errorf("expected no escaped directory in isolatedTmp, stat err=%v", err)
+	}
+	gitConfigAfter, err := os.ReadFile(filepath.Join(gc.clonePath, ".git", "config"))
+	if err != nil {
+		t.Fatalf("failed to re-read .git/config: %v", err)
+	}
+	if string(gitConfigBefore) != string(gitConfigAfter) {
+		t.Errorf("expected .git/config to remain unmodified")
+	}
+}
+
+func TestGitConnectorSymlinkEscapeRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+
+	bareRepo := initBareGitRepoWithMain(t)
+	outsideDir := t.TempDir()
+	outsideConcept := filepath.Join(outsideDir, "secret.md")
+	if err := os.WriteFile(outsideConcept, []byte("---\ntype: Table\ntitle: Secret\n---\nTop secret\n"), 0644); err != nil {
+		t.Fatalf("failed to write outside concept: %v", err)
+	}
+
+	t.Run("Push_and_Pull_symlinked_subpath", func(t *testing.T) {
+		gc := NewGitConnector(NewStateManager(t.TempDir()))
+		cfg := &Config{}
+		cfg.Connectors.Git = &GitConfig{Repo: bareRepo, Branch: "main", Path: "concepts"}
+		if err := gc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		defer func() { _ = gc.Close() }()
+
+		if err := os.Symlink(outsideDir, filepath.Join(gc.clonePath, "concepts")); err != nil {
+			t.Fatalf("failed to create subpath symlink: %v", err)
+		}
+
+		c := &bundle.Concept{
+			ID:          "canary",
+			Path:        "canary.md",
+			Frontmatter: bundle.Frontmatter{Type: "Table", Title: "Canary"},
+			Body:        "should not escape",
+		}
+		if err := gc.Push(context.Background(), []*bundle.Concept{c}); err == nil {
+			t.Errorf("expected Push to reject symlinked subpath")
+		}
+		if _, err := os.Stat(filepath.Join(outsideDir, "canary.md")); !os.IsNotExist(err) {
+			t.Errorf("expected canary.md not to be written outside clonePath")
+		}
+
+		if _, err := gc.Pull(context.Background()); err == nil {
+			t.Errorf("expected Pull to reject symlinked subpath")
+		}
+	})
+
+	t.Run("Push_symlinked_subdir_and_file", func(t *testing.T) {
+		gc := NewGitConnector(NewStateManager(t.TempDir()))
+		cfg := &Config{}
+		cfg.Connectors.Git = &GitConfig{Repo: bareRepo, Branch: "main", Path: "concepts"}
+		if err := gc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		defer func() { _ = gc.Close() }()
+
+		conceptsDir := filepath.Join(gc.clonePath, "concepts")
+		if err := os.MkdirAll(conceptsDir, 0755); err != nil {
+			t.Fatalf("failed to create concepts dir: %v", err)
+		}
+		// Symlinked intermediate directory pointing outside
+		if err := os.Symlink(outsideDir, filepath.Join(conceptsDir, "escape_dir")); err != nil {
+			t.Fatalf("failed to create subdir symlink: %v", err)
+		}
+		// Symlinked intermediate directory pointing to .git
+		if err := os.Symlink(filepath.Join(gc.clonePath, ".git"), filepath.Join(conceptsDir, "git_dir")); err != nil {
+			t.Fatalf("failed to create .git symlink: %v", err)
+		}
+		// Symlinked target file pointing outside
+		outsideTarget := filepath.Join(outsideDir, "overwritten.md")
+		if err := os.Symlink(outsideTarget, filepath.Join(conceptsDir, "sym.md")); err != nil {
+			t.Fatalf("failed to create file symlink: %v", err)
+		}
+
+		for _, rel := range []string{"escape_dir/canary.md", "git_dir/config", "sym.md"} {
+			c := &bundle.Concept{
+				ID:          "sym",
+				Path:        rel,
+				Frontmatter: bundle.Frontmatter{Type: "Table", Title: "Sym"},
+				Body:        "should not write",
+			}
+			if err := gc.Push(context.Background(), []*bundle.Concept{c}); err == nil {
+				t.Errorf("expected Push to reject symlink path %q", rel)
+			}
+		}
+
+		if _, err := os.Stat(filepath.Join(outsideDir, "canary.md")); !os.IsNotExist(err) {
+			t.Errorf("expected canary.md not to be written through symlink subdir")
+		}
+		if _, err := os.Stat(outsideTarget); !os.IsNotExist(err) {
+			t.Errorf("expected overwritten.md not to be created through symlink file")
+		}
+	})
+
+	t.Run("Pull_symlinked_ancestor_dir", func(t *testing.T) {
+		gc := NewGitConnector(NewStateManager(t.TempDir()))
+		cfg := &Config{}
+		cfg.Connectors.Git = &GitConfig{Repo: bareRepo, Branch: "main", Path: "docs/concepts"}
+		if err := gc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		defer func() { _ = gc.Close() }()
+
+		if err := os.Symlink(outsideDir, filepath.Join(gc.clonePath, "docs")); err != nil {
+			t.Fatalf("failed to create ancestor symlink: %v", err)
+		}
+		if _, err := gc.Pull(context.Background()); err == nil {
+			t.Errorf("expected Pull to reject symlinked ancestor directory")
+		}
+	})
 }

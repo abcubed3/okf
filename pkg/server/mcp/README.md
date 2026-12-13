@@ -6,7 +6,7 @@ Package `mcp` (`github.com/abcubed3/okf/pkg/server/mcp`) implements the Model Co
 
 ## Interface
 
-- `[mcp.go:Server]` — MCP server struct wrapping `*sdk.Server`, `bundlePath`, optional HTTP bearer/query `Token string`, and `sync.RWMutex`-guarded `*bundle.Bundle`, `*assembly.ConceptGraph`, and `searchTexts` index.
+- `[mcp.go:Server]` — MCP server struct wrapping `*sdk.Server`, `bundlePath`, optional HTTP bearer/query `Token string`, an `atomic.Pointer[bundleSnapshot]` publishing immutable `*bundle.Bundle`, `*assembly.ConceptGraph`, and `searchTexts` snapshots for lock-free reads, and a writer-only `reloadMu sync.Mutex`.
 - `[mcp.go:NewMCPServer]` — `func NewMCPServer(bundlePath string) (*Server, error)` resolving and parsing `bundlePath`, building the concept graph and search index, negotiating `io.modelcontextprotocol/ui` (`mimeTypes: ["text/html;profile=mcp-app"]`), and registering MCP capabilities:
   - Resources: `okf://index`, `okf://graph.json`, `ui://okf/explorer`, `ui://okf/assembler`, `ui://okf/qa`, `ui://okf/skill`, and resource template `okf://concept/{+id}`
   - Prompt `okf_concept_context` (arguments: `id`, optional `depth`)
@@ -28,11 +28,11 @@ Package `mcp` (`github.com/abcubed3/okf/pkg/server/mcp`) implements the Model Co
 
 ## Invariants
 
-- `[mcp.go:Server]` — Guards concurrent reads of `s.bundle`, `s.graph`, and `s.searchTexts` across all resource, prompt, and tool handlers with `s.mu.RLock()`, and exclusive hot-reload swaps in `reloadBundle` with `s.mu.Lock()`.
-- `[mcp.go:Server.reloadBundle]` — Preserves the last valid in-memory `s.bundle`, `s.graph`, and `s.searchTexts` unchanged if `parser.ParseBundle` returns an error during hot-reload.
+- `[mcp.go:Server]` — Publishes immutable `bundleSnapshot` values via `atomic.Pointer[bundleSnapshot]` so all resource, prompt, and tool read handlers execute lock-free while `reloadBundle` serializes background reloads with `reloadMu`.
+- `[mcp.go:Server.reloadBundle]` — Preserves the last valid in-memory `bundleSnapshot` unchanged if `parser.ParseBundle` returns an error during hot-reload.
 - `[mcp.go:Server.StartHTTP]` — Rejects HTTP requests carrying a non-empty `Origin` header with `403 Forbidden` unless `isAllowedLocalOrigin` parses a valid `http`/`https` origin with no userinfo/path/query/fragment and hostname `localhost`, `127.0.0.1`, or `::1`.
 - `[mcp.go:Server.StartHTTP]` — When `s.Token` is non-empty, requires non-`OPTIONS` requests to supply a matching `?token=` query parameter or `Authorization: Bearer <token>` header, returning `401 Unauthorized` otherwise.
-- `[mcp.go:Server.StartWatcher]` — Skips hidden directories (prefixed with `.` other than `.`) during `filepath.Walk` registration and triggers `reloadBundle` exclusively on `Write`, `Create`, or `Remove` events for `.md` files.
+- `[mcp.go:Server.StartWatcher]` — Skips hidden directories (prefixed with `.` other than `.`) during `filepath.Walk` registration, debounces `Write`, `Create`, or `Remove` events for `.md` files (default `150ms`), and dispatches coalesced reloads to a single background worker via a 1-buffered notification channel.
 - `[mcp.go:NewMCPServer]` — Prompt `okf_concept_context` requires a non-empty `"id"` argument (defaulting `depth` to `2`); resource `okf://concept/{+id}` and `get_concept` return an error if the requested concept ID is absent from `s.bundle`.
 - `[mcp.go:Server.handleSearchConcepts]` — Applies case-insensitive exact matching on non-empty `Type` and `Tag` filters and requires all lowercase alphanumeric tokens from `Query` to match as substrings of `s.searchTexts[id]`.
 - `[mcp.go:Server.handleAssembleContext]` — Clamps `Depth` to `[0, 10]` and `MaxChars` to `[1, 200000]`, deriving `opts.MaxTokens = opts.MaxCharacters / 4` whenever `MaxChars` is provided.

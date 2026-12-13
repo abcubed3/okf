@@ -4,6 +4,7 @@ package generator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/export"
+	"github.com/abcubed3/okf/pkg/internal/links"
 	"github.com/abcubed3/okf/pkg/parser"
 	"github.com/abcubed3/okf/pkg/uitokens"
 	"golang.org/x/sync/errgroup"
@@ -139,16 +141,20 @@ func Generate(bundlePath, outputPath string) error {
 		return fmt.Errorf("failed to parse bundle: %w", err)
 	}
 
-	// 2. Parse reserved files (index.md, log.md)
-	indexPath := filepath.Join(bundlePath, "index.md")
+	bundleRoot, err := links.OpenBundleRoot(bundlePath)
+	if err != nil {
+		return fmt.Errorf("failed to open bundle root: %w", err)
+	}
+	defer func() { _ = bundleRoot.Close() }()
+
+	// 2. Parse reserved files (index.md, log.md) with symlink containment
 	var indexContent string
-	if data, err := os.ReadFile(indexPath); err == nil {
+	if data, err := bundleRoot.ReadFile("index.md"); err == nil {
 		indexContent = string(data)
 	}
 
-	logPath := filepath.Join(bundlePath, "log.md")
 	var logContent string
-	if data, err := os.ReadFile(logPath); err == nil {
+	if data, err := bundleRoot.ReadFile("log.md"); err == nil {
 		logContent = string(data)
 	}
 
@@ -294,7 +300,7 @@ func Generate(bundlePath, outputPath string) error {
 	}
 
 	// 7. Copy non-markdown assets from bundle source
-	if err := copyAssets(bundlePath, outputPath); err != nil {
+	if err := copyAssets(bundleRoot, outputPath); err != nil {
 		return fmt.Errorf("failed to copy assets: %w", err)
 	}
 
@@ -349,9 +355,11 @@ func extractTitleFromMarkdown(md string) string {
 	return ""
 }
 
-// copyAssets walks the srcDir and copies non-markdown files to destDir.
-func copyAssets(srcDir, destDir string) error {
-	return filepath.Walk(srcDir, func(path string, info os.FileInfo, err error) error {
+// copyAssets walks the bundleRoot's resolved directory and copies non-markdown files to destDir,
+// skipping any symlink whose resolved target escapes the bundle root.
+func copyAssets(bundleRoot *links.BundleRoot, destDir string) error {
+	walkRoot := bundleRoot.RealRoot()
+	return filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -364,7 +372,7 @@ func copyAssets(srcDir, destDir string) error {
 			return nil
 		}
 
-		relPath, err := filepath.Rel(srcDir, path)
+		relPath, err := filepath.Rel(walkRoot, path)
 		if err != nil {
 			return err
 		}
@@ -389,17 +397,31 @@ func copyAssets(srcDir, destDir string) error {
 			return nil
 		}
 
-		return copyFile(path, destPath)
+		if err := copyFile(bundleRoot, relPath, destPath); err != nil {
+			if errors.Is(err, links.ErrPathEscapesRoot) {
+				return nil
+			}
+			return err
+		}
+		return nil
 	})
 }
 
-// copyFile copies a single file from src to dst.
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+// copyFile copies a single bundle-contained file from bundleRoot/relPath to dst.
+func copyFile(bundleRoot *links.BundleRoot, relPath, dst string) error {
+	in, err := bundleRoot.Open(relPath)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+
+	fi, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		return nil
+	}
 
 	out, err := os.Create(dst)
 	if err != nil {

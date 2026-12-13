@@ -1,13 +1,135 @@
 package cli
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/abcubed3/okf/pkg/config"
 )
+
+const authCallbackPort = 8989
+
+const authCallbackSuccessHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>OKF Auth Successful</title>
+</head>
+<body style="font-family: sans-serif; text-align: center; margin-top: 50px; background-color: #ffffff; color: #111111;">
+	<main>
+		<h1>Login Successful!</h1>
+		<p>You may safely close this window.</p>
+		<p id="close-fallback" role="status" style="color: #595959; font-size: 0.9em;"></p>
+	</main>
+	<script>
+		// Attempt to auto-close the window
+		window.close();
+		setTimeout(function() {
+			var fallback = document.getElementById('close-fallback');
+			if (fallback) {
+				fallback.textContent = '(If the window did not close automatically, please close it manually.)';
+			}
+		}, 500);
+	</script>
+</body>
+</html>
+`
+
+func generateOAuthState() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("failed to generate CSRF state: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}
+
+func buildAuthURL(port int, state string) string {
+	return fmt.Sprintf("http://localhost:8080/cli-auth?port=%d&state=%s", port, url.QueryEscape(state))
+}
+
+func newAuthCallbackHandler(expectedState string, tokenChan chan<- string, errChan chan<- error) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		gotState := r.URL.Query().Get("state")
+		if gotState == "" || expectedState == "" || subtle.ConstantTimeCompare([]byte(gotState), []byte(expectedState)) != 1 {
+			http.Error(w, "Invalid or missing state parameter", http.StatusForbidden)
+			return
+		}
+
+		t := r.URL.Query().Get("token")
+		if t == "" {
+			http.Error(w, "Missing token", http.StatusBadRequest)
+			select {
+			case errChan <- fmt.Errorf("callback received no token"):
+			default:
+			}
+			return
+		}
+
+		// Success response with auto-close attempt
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(authCallbackSuccessHTML))
+		select {
+		case tokenChan <- t:
+		default:
+		}
+	})
+	return mux
+}
+
+func waitForAuthToken(listenAddr string, expectedState string, onListen func(net.Addr)) (string, error) {
+	tokenChan := make(chan string, 1)
+	errChan := make(chan error, 1)
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return "", fmt.Errorf("local server error: %w", err)
+	}
+	if onListen != nil {
+		onListen(ln.Addr())
+	}
+
+	server := &http.Server{
+		Addr:              listenAddr,
+		Handler:           newAuthCallbackHandler(expectedState, tokenChan, errChan),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	go func() {
+		if err := server.Serve(ln); err != nil && err != http.ErrServerClosed {
+			select {
+			case errChan <- fmt.Errorf("local server error: %w", err):
+			default:
+			}
+		}
+	}()
+
+	select {
+	case t := <-tokenChan:
+		// Shut down server asynchronously after short delay to allow browser response to finish
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			_ = server.Close()
+		}()
+		return t, nil
+	case err := <-errChan:
+		_ = server.Close()
+		return "", err
+	}
+}
 
 // RunAuth handles the "okf auth" CLI command.
 func RunAuth(args []string) error {
@@ -42,67 +164,23 @@ func RunAuthLogin(args []string) error {
 	}
 
 	// Browser-based device login flow
-	port := 8989
-	authURL := fmt.Sprintf("http://localhost:8080/cli-auth?port=%d", port)
+	state, err := generateOAuthState()
+	if err != nil {
+		return err
+	}
+
+	port := authCallbackPort
+	authURL := buildAuthURL(port, state)
 
 	fmt.Println("To authenticate, please visit the following URL in your web browser:")
 	fmt.Printf("\n    %s\n\n", authURL)
 	fmt.Println("Waiting for authorization...")
 
-	tokenChan := make(chan string)
-	errChan := make(chan error)
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		t := r.URL.Query().Get("token")
-		if t == "" {
-			http.Error(w, "Missing token", http.StatusBadRequest)
-			errChan <- fmt.Errorf("callback received no token")
-			return
-		}
-
-		// Success response with auto-close attempt
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`
-			<!DOCTYPE html>
-			<html>
-			<head><title>OKF Auth Successful</title></head>
-			<body style="font-family: sans-serif; text-align: center; margin-top: 50px;">
-				<h2>Login Successful!</h2>
-				<p>You may safely close this window.</p>
-				<script>
-					// Attempt to auto-close the window
-					window.close();
-					setTimeout(function() {
-						document.body.innerHTML += '<p style="color: gray; font-size: 0.9em;">(If the window did not close automatically, please close it manually.)</p>';
-					}, 500);
-				</script>
-			</body>
-			</html>
-		`))
-		tokenChan <- t
-	})
-
-	server := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: mux}
-
-	go func() {
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			errChan <- fmt.Errorf("local server error: %w", err)
-		}
-	}()
-
-	select {
-	case t := <-tokenChan:
-		// Shut down server asynchronously after short delay to allow browser response to finish
-		go func() {
-			time.Sleep(200 * time.Millisecond)
-			_ = server.Close()
-		}()
-		return saveToken(t)
-	case err := <-errChan:
-		_ = server.Close()
+	t, err := waitForAuthToken(fmt.Sprintf("127.0.0.1:%d", port), state, nil)
+	if err != nil {
 		return err
 	}
+	return saveToken(t)
 }
 
 func saveToken(token string) error {

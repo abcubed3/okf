@@ -4,17 +4,36 @@ package markdown
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v4"
 )
 
 // DefaultMaxFileSize is the default maximum allowed document size in bytes (10MB).
 const DefaultMaxFileSize = 10 * 1024 * 1024
+
+const (
+	defaultScannerBufSize   = 4 * 1024
+	maxPooledScannerBufSize = 64 * 1024
+)
+
+var (
+	utf8BOM     = []byte("\uFEFF")
+	fenceMarker = []byte("---")
+
+	scannerBufPool = sync.Pool{
+		New: func() any {
+			buf := make([]byte, 0, defaultScannerBufSize)
+			return &buf
+		},
+	}
+)
 
 // Document represents a generic Markdown document with typed YAML frontmatter.
 type Document[F any] struct {
@@ -103,9 +122,18 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 	if maxTokenSize < 64*1024 {
 		maxTokenSize = 64 * 1024
 	}
-	scanner.Buffer(make([]byte, 0, 64*1024), maxTokenSize)
+	bufPtr := scannerBufPool.Get().(*[]byte)
+	buf := (*bufPtr)[:0]
+	defer func() {
+		if cap(buf) <= maxPooledScannerBufSize {
+			*bufPtr = buf[:0]
+			scannerBufPool.Put(bufPtr)
+		}
+	}()
+	scanner.Buffer(buf, maxTokenSize)
 
-	var frontmatterLines []string
+	var fmBuf bytes.Buffer
+	var fmLineCount int
 	var bodyBuilder strings.Builder
 
 	frontmatterChecked := false
@@ -116,12 +144,12 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 		if cr.n > maxFileSize {
 			return nil, fmt.Errorf("file size exceeds the limit of %d bytes", maxFileSize)
 		}
-		line := scanner.Text()
+		line := scanner.Bytes()
 		lineCount++
 
 		if lineCount == 1 {
-			line = strings.TrimPrefix(line, "\uFEFF")
-			if strings.TrimRight(line, " \t\r") == "---" {
+			line = bytes.TrimPrefix(line, utf8BOM)
+			if bytes.Equal(bytes.TrimRight(line, " \t\r"), fenceMarker) {
 				hasFrontmatter = true
 				continue
 			}
@@ -130,16 +158,20 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 		}
 
 		if hasFrontmatter && !frontmatterChecked {
-			if strings.TrimRight(line, " \t\r") == "---" {
+			if bytes.Equal(bytes.TrimRight(line, " \t\r"), fenceMarker) {
 				frontmatterChecked = true
 				continue
 			}
-			frontmatterLines = append(frontmatterLines, line)
+			if fmLineCount > 0 {
+				fmBuf.WriteByte('\n')
+			}
+			fmBuf.Write(line)
+			fmLineCount++
 		} else {
 			if bodyBuilder.Len() > 0 {
 				bodyBuilder.WriteByte('\n')
 			}
-			bodyBuilder.WriteString(line)
+			bodyBuilder.Write(line)
 		}
 	}
 
@@ -163,9 +195,9 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 
 	var fm F
 	if hasFrontmatter {
-		fmContent := strings.Join(frontmatterLines, "\n")
-		if strings.TrimSpace(fmContent) != "" {
-			if err := yaml.Load([]byte(fmContent), &fm); err != nil {
+		fmBytes := fmBuf.Bytes()
+		if len(bytes.TrimSpace(fmBytes)) > 0 {
+			if err := yaml.Load(fmBytes, &fm); err != nil {
 				wrapped := fmt.Errorf("failed to parse frontmatter YAML: %w", err)
 				return &Document[F]{
 					Path:           relPath,
