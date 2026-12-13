@@ -21,6 +21,11 @@ spec:
 okf-lint:
   stage: $[[ inputs.stage ]]
   image: alpine:latest
+  variables:
+    OKF_VERSION: '$[[ inputs.version ]]'
+    OKF_PATH: '$[[ inputs.path ]]'
+    # OKF_HOST: '$[[ inputs.host ]]'
+    # OKF_API_KEY: '$[[ inputs.api_key ]]'
   before_script:
     - apk add --no-cache curl tar gzip bash ca-certificates
     - |
@@ -28,12 +33,12 @@ okf-lint:
         set -e
         INSTALLER="$(mktemp)"
         trap 'rm -f "${INSTALLER}"' EXIT INT TERM
-        if [ "$[[ inputs.version ]]" = "latest" ] || [ -z "$[[ inputs.version ]]" ]; then
+        if [ "$OKF_VERSION" = "latest" ] || [ -z "$OKF_VERSION" ]; then
           curl -sSfL -o "${INSTALLER}" "https://raw.githubusercontent.com/abcubed3/okf/main/install.sh"
           sh "${INSTALLER}"
         else
-          curl -sSfL -o "${INSTALLER}" "https://raw.githubusercontent.com/abcubed3/okf/$[[ inputs.version ]]/install.sh"
-          sh "${INSTALLER}" "$[[ inputs.version ]]"
+          curl -sSfL -o "${INSTALLER}" "https://raw.githubusercontent.com/abcubed3/okf/${OKF_VERSION}/install.sh"
+          sh "${INSTALLER}" "$OKF_VERSION"
         fi
       )
       export PATH="$HOME/.local/bin:/usr/local/bin:./bin:$PATH"
@@ -41,8 +46,8 @@ okf-lint:
     - |
       export PATH="$HOME/.local/bin:/usr/local/bin:./bin:$PATH"
       ARGS=""
-      # if [ -n "$[[ inputs.host ]]" ]; then ARGS="$ARGS --host=$[[ inputs.host ]]"; fi
-      # if [ -n "$[[ inputs.api_key ]]" ]; then ARGS="$ARGS --api-key=$[[ inputs.api_key ]]"; fi
+      # if [ -n "$OKF_HOST" ]; then ARGS="$ARGS --host=$OKF_HOST"; fi
+      # if [ -n "$OKF_API_KEY" ]; then ARGS="$ARGS --api-key=$OKF_API_KEY"; fi
       
       echo "Executing OKFgo Lint..."
-      okf lint $ARGS "$[[ inputs.path ]]"
+      okf lint $ARGS "$OKF_PATH"
