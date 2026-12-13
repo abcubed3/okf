@@ -1,8 +1,10 @@
 package skill_test
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -216,5 +218,77 @@ func TestInstallOfficialSkill(t *testing.T) {
 	exampleFile := filepath.Join(targetDir, "examples", "attestations", "mrr_query.md")
 	if _, err := os.Stat(exampleFile); os.IsNotExist(err) {
 		t.Errorf("Expected example file attestations/mrr_query.md to exist")
+	}
+}
+
+func TestOfficialSkillNoScannerPatterns(t *testing.T) {
+	tmpDir := t.TempDir()
+	targetDir := filepath.Join(tmpDir, "skills", "okf")
+
+	if _, err := skill.InstallOfficialSkill(skill.InstallOptions{
+		TargetDir: targetDir,
+	}); err != nil {
+		t.Fatalf("InstallOfficialSkill failed: %v", err)
+	}
+
+	forbiddenSubstrings := []string{
+		"@latest",
+		"user:pass@",
+		"$DB_URL",
+		"exec.Command",
+		"subprocess.run",
+		"--api-key",
+		"GOOGLE_APPLICATION_CREDENTIALS",
+		"<!-- no-shell-exec -->",
+		"<!-- no-credential-access -->",
+	}
+	curlPipeShellRe := regexp.MustCompile(`(?i)curl[^\n]*\|\s*(ba)?sh\b`)
+
+	scannedFiles := 0
+	seen := make(map[string]bool)
+
+	err := filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+
+		rel, err := filepath.Rel(targetDir, path)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		seen[rel] = true
+		scannedFiles++
+
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		content := string(data)
+
+		if match := curlPipeShellRe.FindString(content); match != "" {
+			t.Errorf("embedded skill file %q contains forbidden piped shell installer pattern %q", rel, match)
+		}
+		for _, pattern := range forbiddenSubstrings {
+			if strings.Contains(content, pattern) {
+				t.Errorf("embedded skill file %q contains forbidden scanner pattern %q", rel, pattern)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir failed: %v", err)
+	}
+
+	if scannedFiles == 0 {
+		t.Fatal("expected at least one embedded skill file to be scanned")
+	}
+	for _, required := range []string{"SKILL.md", "references/cli-cheatsheet.md"} {
+		if !seen[required] {
+			t.Errorf("expected embedded skill file %q to be scanned", required)
+		}
 	}
 }
