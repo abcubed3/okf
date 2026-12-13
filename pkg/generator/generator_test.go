@@ -175,3 +175,33 @@ func TestGenerate_V03BundlePortalAndRootLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLTemplate_FocusVisibleTokensAndNoOutlineSuppression(t *testing.T) {
+	for _, forbidden := range []string{"outline: none", "outline:none", "outline: 0", "outline:0"} {
+		if strings.Contains(HTMLTemplate, forbidden) {
+			t.Errorf("HTMLTemplate must not suppress focus outlines with %q", forbidden)
+		}
+	}
+
+	required := []string{
+		"--focus-ring-color:",
+		"--focus-ring-width:",
+		"--focus-ring-offset:",
+		"outline: var(--focus-ring-width) solid var(--focus-ring-color);",
+		"outline-offset: var(--focus-ring-offset);",
+		"select.ctrl-select:focus-visible",
+		"button.ctrl-btn:focus-visible",
+		"button.icon-btn:focus-visible",
+		"input#search:focus-visible",
+		"select#filter-type:focus-visible",
+		".nav-item:focus-visible",
+		"button.log-btn:focus-visible",
+		"button.close-log:focus-visible",
+		"#detail-backlinks a:focus-visible",
+	}
+	for _, want := range required {
+		if !strings.Contains(HTMLTemplate, want) {
+			t.Errorf("HTMLTemplate missing expected focus-visible CSS %q", want)
+		}
+	}
+}
