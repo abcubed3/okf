@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -448,6 +449,7 @@ func TestMCPServer_ExportAgentSkill(t *testing.T) {
 }
 
 func TestMCPServer_AskKnowledgeBase(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
 	session, _ := newTestSession(t)
 	ctx := context.Background()
 
@@ -467,5 +469,23 @@ func TestMCPServer_AskKnowledgeBase(t *testing.T) {
 	text := result.Content[0].(*sdk.TextContent).Text
 	if !strings.Contains(text, "tables/users") {
 		t.Errorf("expected answer to reference tables/users, got: %s", text)
+	}
+	if strings.Contains(text, "GEMINI_API_KEY") {
+		t.Errorf("expected answer text not to contain GEMINI_API_KEY hint, got: %s", text)
+	}
+
+	raw, err := json.Marshal(result.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshal structured content: %v", err)
+	}
+	var out AskKnowledgeBaseResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("unmarshal AskKnowledgeBaseResult: %v", err)
+	}
+	if !out.Offline {
+		t.Errorf("expected StructuredContent offline = true, got %+v", out)
+	}
+	if strings.Contains(out.Answer, "GEMINI_API_KEY") {
+		t.Errorf("expected StructuredContent answer not to contain GEMINI_API_KEY hint, got: %s", out.Answer)
 	}
 }

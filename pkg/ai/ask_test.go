@@ -105,6 +105,7 @@ func TestFindSeedConcepts(t *testing.T) {
 }
 
 func TestAskBundle_OfflineAssembly(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
 	b := createSampleBundle()
 
 	opts := ai.AskOptions{
@@ -116,6 +117,13 @@ func TestAskBundle_OfflineAssembly(t *testing.T) {
 	res, err := ai.AskBundle(context.Background(), b, "How is MRR computed?", opts)
 	if err != nil {
 		t.Fatalf("AskBundle failed: %v", err)
+	}
+
+	if !res.Offline {
+		t.Errorf("Expected AskResult.Offline = true when APIKey is empty")
+	}
+	if strings.Contains(res.Answer, "GEMINI_API_KEY") {
+		t.Errorf("Expected offline answer not to contain GEMINI_API_KEY hint, got: %s", res.Answer)
 	}
 
 	if res.SeedConcept != "metrics/mrr" && res.SeedConcept != "attestations/mrr_query" {
@@ -144,6 +152,12 @@ func TestAskBundle_OfflineAssembly(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("AskBundle for Attested Computation failed: %v", err)
+	}
+	if !resV02.Offline {
+		t.Errorf("Expected resV02.Offline = true when APIKey is empty")
+	}
+	if strings.Contains(resV02.Answer, "GEMINI_API_KEY") {
+		t.Errorf("Expected offline answer not to contain GEMINI_API_KEY hint, got: %s", resV02.Answer)
 	}
 	if len(resV02.Attestations) == 0 || !strings.Contains(resV02.Attestations[0], "SELECT SUM(amount) AS revenue") {
 		t.Errorf("Expected v0.2 Attested Computation query in Attestations, got: %+v", resV02.Attestations)

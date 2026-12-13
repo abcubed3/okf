@@ -43,6 +43,8 @@ type AskResult struct {
 	Attestations []string
 	// AssembledContext is the raw XML/Markdown context passed to the LLM.
 	AssembledContext string
+	// Offline reports whether the answer was assembled locally without calling Gemini.
+	Offline bool
 }
 
 // ConceptMatch holds match score for seed concept discovery.
@@ -257,15 +259,13 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 		var offlineAns strings.Builder
 		offlineAns.WriteString(fmt.Sprintf("### Grounded Context for: %q\n\n", query))
 		offlineAns.WriteString(fmt.Sprintf("*Primary Entry Concept:* `%s`\n", seedID))
-		offlineAns.WriteString(fmt.Sprintf("*Referenced Concepts:* `%s`\n\n", strings.Join(referencedIDs, "`, `")))
+		offlineAns.WriteString(fmt.Sprintf("*Referenced Concepts:* `%s`\n", strings.Join(referencedIDs, "`, `")))
 
 		if len(attestations) > 0 {
-			offlineAns.WriteString("#### 📐 Sanctioned Computation Query (Attested):\n```sql\n")
+			offlineAns.WriteString("\n#### 📐 Sanctioned Computation Query (Attested):\n```sql\n")
 			offlineAns.WriteString(strings.TrimSpace(attestations[0]))
-			offlineAns.WriteString("\n```\n\n")
+			offlineAns.WriteString("\n```\n")
 		}
-
-		offlineAns.WriteString("*(Set GEMINI_API_KEY or pass --api-key to enable full generative AI answer synthesis)*\n")
 
 		return &AskResult{
 			Query:              query,
@@ -274,6 +274,7 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 			ReferencedConcepts: referencedIDs,
 			Attestations:       attestations,
 			AssembledContext:   res.Context,
+			Offline:            true,
 		}, nil
 	}
 

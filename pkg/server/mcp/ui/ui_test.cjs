@@ -109,6 +109,13 @@ test('app helpers: deriveTrustTier precedence and timestamps', () => {
   assert.equal(app.deriveTrustTier({ verified: [{ by: 'human:alice', at: '2025-01-01T00:00:00Z' }], generated: { at: '2026-01-01T00:00:00Z' } }), 'unverified');
 });
 
+test('app helpers: isOfflineQAResult reads structured offline flag', () => {
+  assert.equal(app.isOfflineQAResult({ offline: true, answer: 'summary' }), true);
+  assert.equal(app.isOfflineQAResult({ offline: false, answer: 'summary' }), false);
+  assert.equal(app.isOfflineQAResult({ answer: 'summary' }), false);
+  assert.equal(app.isOfflineQAResult(null), false);
+});
+
 test('graph: typeColor uses word boundaries so stable reference is not matched as table', () => {
   assert.equal(graph.typeColor('stable reference'), '#10b981');
   assert.equal(graph.typeColor('BigQuery Table'), '#3b82f6');

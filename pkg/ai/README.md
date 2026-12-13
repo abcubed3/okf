@@ -10,7 +10,7 @@ Package `ai` (`github.com/abcubed3/okf/pkg/ai`) provides the generative AI integ
 ## Interface
 
 - `[ask.go:AskOptions]` — Configuration struct for `AskBundle` (`Model`, `APIKey`, `Depth`, `MaxChars`, `SeedConcept`).
-- `[ask.go:AskResult]` — Output struct returned by `AskBundle` (`Query`, `Answer`, `SeedConcept`, `ReferencedConcepts`, `Attestations`, `AssembledContext`).
+- `[ask.go:AskResult]` — Output struct returned by `AskBundle` (`Query`, `Answer`, `SeedConcept`, `ReferencedConcepts`, `Attestations`, `AssembledContext`, `Offline`).
 - `[ask.go:ConceptMatch]` — `type ConceptMatch struct { Concept *bundle.Concept; Score int }` pairing a `*bundle.Concept` with its lexical relevance `Score` (`int`).
 - `[ask.go:FindSeedConcepts]` — `func FindSeedConcepts(b *bundle.Bundle, query string) []*bundle.Concept` scoring bundle concepts against whitespace-split query terms (weights: ID `+15`, Title `+12`, exact case-insensitive Tag `+10`, Resource `+8`, Desc `+6`, Type `+4`) and returning matched `*bundle.Concept` pointers sorted by descending score.
 - `[ask.go:AskBundle]` — `func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOptions) (*AskResult, error)` executing graph-grounded Q&A (extracting sanctioned queries via `Concept.SanctionedQuery()`) with online Gemini synthesis or offline context/attestation fallback.
@@ -23,7 +23,7 @@ Package `ai` (`github.com/abcubed3/okf/pkg/ai`) provides the generative AI integ
 - `[ask.go:AskBundle]` — Rejects `b == nil`, empty/whitespace-only `query`, or bundles where no seed concept ID can be resolved from `opts.SeedConcept`, `FindSeedConcepts`, or fallback iteration over `b.Concepts`.
 - `[ask.go:AskBundle]` — Normalizes `Depth <= 0` to `2` and `MaxChars <= 0` to `16000`; superseded-by seed resolution independently uses the default eight-hop cap from `assembly.DefaultOptions()` (`MaxTokens = maxChars / 4`, `Direction = assembly.DirectionBidirectional`, `Format = "xml"`).
 - `[ask.go:AskBundle]` — Resolves model selection in precedence order `opts.Model` -> `GEMINI_MODEL` environment variable -> `"gemini-3.5-flash-lite"`.
-- `[ask.go:AskBundle]` — When both `opts.APIKey` and `GEMINI_API_KEY` are empty, skips network client creation and returns a non-error offline `AskResult` (including the first matched attestation query if present); when calling Gemini, returns an error if `Candidates` or `Parts` are empty.
+- `[ask.go:AskBundle]` — When both `opts.APIKey` and `GEMINI_API_KEY` are empty, skips network client creation and returns a non-error offline `AskResult` with `Offline: true` (including the first matched attestation query if present); when calling Gemini, returns an error if `Candidates` or `Parts` are empty.
 - `[curator.go:CurateConcepts]` — Requires a non-empty API key via `opts.APIKey` or `GEMINI_API_KEY` (no offline fallback), defaults empty `opts.Model` to `"gemini-2.5-flash"`, bounds concurrency with `errgroup.SetLimit(5)`, and enforces `application/json` schema output requiring `"description"` and `"body"` string properties.
 
 ## Side Effects
