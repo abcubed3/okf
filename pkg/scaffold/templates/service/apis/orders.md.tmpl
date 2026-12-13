@@ -1,0 +1,31 @@
+---
+type: "API"
+title: "Orders API"
+description: "HTTP service interface for creating, inspecting, and canceling customer orders."
+resource: "https://api.example.com/v1/orders"
+status: "stable"
+stale_after: {{yamlQuote .StaleAfter}}
+tags: ["api", "orders", "service"]
+sources:
+  - id: "orders-openapi"
+    resource: "https://docs.example.com/openapi/orders.yaml"
+    title: "Orders OpenAPI Specification"
+    last_modified: {{yamlQuote .GeneratedAt}}
+generated:
+  by: "okf-init/v0.3"
+  at: {{yamlQuote .GeneratedAt}}
+---
+
+# Orders API
+
+The Orders API handles order submission and status lookups.[^orders-openapi] For elevated 5xx rates or latency regressions, follow the [Incident Response Runbook](../runbooks/incident-response.md).
+
+## Endpoints
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/v1/orders` | Create a new customer order. |
+| `GET` | `/v1/orders/{id}` | Retrieve order details by ID. |
+| `POST` | `/v1/orders/{id}/cancel` | Cancel an unfulfilled order. |
+
+[^orders-openapi]: Orders OpenAPI Specification
