@@ -56,6 +56,13 @@ type SchemaProvider interface {
 	TypeString() string
 }
 
+// BulkColumnProvider is an optional interface that SchemaProvider implementations
+// can implement to fetch columns for all tables in a single bulk operation.
+type BulkColumnProvider interface {
+	// GetAllColumns returns a map of table name to its ordered column metadata.
+	GetAllColumns(ctx context.Context) (map[string][]ColumnMetadata, error)
+}
+
 // DBHarvester coordinates metadata extraction from a database schema.
 type DBHarvester struct {
 	// Provider handles dialect-specific database metadata queries.
@@ -73,6 +80,9 @@ func (h *DBHarvester) Harvest(ctx context.Context) ([]*bundle.Concept, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch tables: %w", err)
 	}
+	if len(tables) == 0 {
+		return nil, nil
+	}
 
 	foreignKeys, err := h.Provider.GetForeignKeys(ctx)
 	if err != nil {
@@ -88,13 +98,27 @@ func (h *DBHarvester) Harvest(ctx context.Context) ([]*bundle.Concept, error) {
 		incomingFKs[fk.ForeignTableName] = append(incomingFKs[fk.ForeignTableName], fk)
 	}
 
+	var columnsByTable map[string][]ColumnMetadata
+	bulk, useBulk := h.Provider.(BulkColumnProvider)
+	if useBulk {
+		columnsByTable, err = bulk.GetAllColumns(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to fetch columns: %w", err)
+		}
+	}
+
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	var concepts []*bundle.Concept
 
 	for _, table := range tables {
-		columns, err := h.Provider.GetColumns(ctx, table.Name)
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch columns for table %q: %w", table.Name, err)
+		var columns []ColumnMetadata
+		if useBulk {
+			columns = columnsByTable[table.Name]
+		} else {
+			columns, err = h.Provider.GetColumns(ctx, table.Name)
+			if err != nil {
+				return nil, fmt.Errorf("failed to fetch columns for table %q: %w", table.Name, err)
+			}
 		}
 
 		concept := h.buildTableConcept(table, columns, outgoingFKs[table.Name], incomingFKs[table.Name], timestamp)
