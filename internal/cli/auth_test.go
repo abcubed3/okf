@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -134,6 +135,43 @@ func TestAuthCallbackHandler(t *testing.T) {
 		if rr.Code != http.StatusOK {
 			t.Fatalf("expected status 200, got %d", rr.Code)
 		}
+
+		gotContentType := rr.Header().Get("Content-Type")
+		if gotContentType != "text/html; charset=utf-8" {
+			t.Errorf("expected Content-Type %q, got %q", "text/html; charset=utf-8", gotContentType)
+		}
+
+		body := rr.Body.String()
+		requiredSubstrings := []string{
+			`lang="en"`,
+			`<meta charset="UTF-8">`,
+			`<meta name="viewport"`,
+			`<main>`,
+			`</main>`,
+			`<h1>`,
+			`</h1>`,
+			`#595959`,
+			`role="status"`,
+			`id="close-fallback"`,
+			`textContent`,
+		}
+		for _, sub := range requiredSubstrings {
+			if !strings.Contains(body, sub) {
+				t.Errorf("expected response body to contain %q", sub)
+			}
+		}
+
+		forbiddenSubstrings := []string{
+			`<h2>`,
+			`color: gray`,
+			`innerHTML`,
+		}
+		for _, sub := range forbiddenSubstrings {
+			if strings.Contains(body, sub) {
+				t.Errorf("expected response body not to contain %q", sub)
+			}
+		}
+
 		select {
 		case tok := <-tokenChan:
 			if tok != "VALID_TOKEN" {
@@ -141,6 +179,12 @@ func TestAuthCallbackHandler(t *testing.T) {
 			}
 		default:
 			t.Fatalf("expected token to be delivered to tokenChan")
+		}
+
+		select {
+		case err := <-errChan:
+			t.Errorf("unexpected error on errChan: %v", err)
+		default:
 		}
 	})
 }
