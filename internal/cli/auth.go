@@ -26,6 +26,49 @@ func RunAuth(args []string) error {
 	}
 }
 
+const authCallbackSuccessHTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>OKF Auth Successful</title>
+</head>
+<body style="font-family: sans-serif; text-align: center; margin-top: 50px; background-color: #ffffff; color: #111111;">
+	<main>
+		<h1>Login Successful!</h1>
+		<p>You may safely close this window.</p>
+		<p id="close-fallback" role="status" style="color: #595959; font-size: 0.9em;"></p>
+	</main>
+	<script>
+		// Attempt to auto-close the window
+		window.close();
+		setTimeout(function() {
+			var fallback = document.getElementById('close-fallback');
+			if (fallback) {
+				fallback.textContent = '(If the window did not close automatically, please close it manually.)';
+			}
+		}, 500);
+	</script>
+</body>
+</html>
+`
+
+func newAuthCallbackHandler(tokenChan chan<- string, errChan chan<- error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		t := r.URL.Query().Get("token")
+		if t == "" {
+			http.Error(w, "Missing token", http.StatusBadRequest)
+			errChan <- fmt.Errorf("callback received no token")
+			return
+		}
+
+		// Success response with auto-close attempt
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(authCallbackSuccessHTML))
+		tokenChan <- t
+	}
+}
+
 // RunAuthLogin handles the "okf auth login" CLI command.
 func RunAuthLogin(args []string) error {
 	token := ""
@@ -53,35 +96,7 @@ func RunAuthLogin(args []string) error {
 	errChan := make(chan error)
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
-		t := r.URL.Query().Get("token")
-		if t == "" {
-			http.Error(w, "Missing token", http.StatusBadRequest)
-			errChan <- fmt.Errorf("callback received no token")
-			return
-		}
-
-		// Success response with auto-close attempt
-		w.Header().Set("Content-Type", "text/html")
-		_, _ = w.Write([]byte(`
-			<!DOCTYPE html>
-			<html>
-			<head><title>OKF Auth Successful</title></head>
-			<body style="font-family: sans-serif; text-align: center; margin-top: 50px;">
-				<h2>Login Successful!</h2>
-				<p>You may safely close this window.</p>
-				<script>
-					// Attempt to auto-close the window
-					window.close();
-					setTimeout(function() {
-						document.body.innerHTML += '<p style="color: gray; font-size: 0.9em;">(If the window did not close automatically, please close it manually.)</p>';
-					}, 500);
-				</script>
-			</body>
-			</html>
-		`))
-		tokenChan <- t
-	})
+	mux.HandleFunc("/callback", newAuthCallbackHandler(tokenChan, errChan))
 
 	server := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: mux}
 
