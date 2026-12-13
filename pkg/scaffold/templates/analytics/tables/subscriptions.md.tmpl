@@ -1,0 +1,33 @@
+---
+type: "Table"
+title: "Subscriptions"
+description: "Core customer subscription records capturing active billing plans and recurring amounts."
+resource: "analytics.subscriptions"
+status: "stable"
+stale_after: {{yamlQuote .StaleAfter}}
+tags: ["billing", "subscriptions", "warehouse"]
+sources:
+  - id: "billing-schema"
+    resource: "https://docs.example.com/warehouse/subscriptions"
+    title: "Billing Warehouse Schema Reference"
+    last_modified: {{yamlQuote .GeneratedAt}}
+generated:
+  by: "okf-init/v0.3"
+  at: {{yamlQuote .GeneratedAt}}
+---
+
+# Subscriptions
+
+The `analytics.subscriptions` table is the system of record for customer billing plans and feeds [Monthly Recurring Revenue (MRR)](../metrics/mrr.md).[^billing-schema]
+
+## Columns
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `subscription_id` | `STRING` | Unique identifier for the subscription. |
+| `account_id` | `STRING` | Foreign key referencing the customer account. |
+| `status` | `STRING` | Lifecycle state (`active`, `paused`, `canceled`). |
+| `monthly_amount_usd` | `NUMERIC` | Normalized monthly recurring charge in USD. |
+| `created_at` | `TIMESTAMP` | UTC timestamp when the subscription started. |
+
+[^billing-schema]: Billing Warehouse Schema Reference

@@ -25,24 +25,50 @@ jobs:
             echo "✅ No exec calls detected."
           fi
 
-      - name: Scan Skill file with SkillAudit (optional)
-        env:
-          SKILL_URL: "https://raw.githubusercontent.com/abcubed3/okf/main/skills/okf/SKILL.md"
+      - name: Scan Skill files with SkillAudit
         run: |
-          echo "Running SkillAudit for the skill markdown..."
-          result=$(curl -s -X POST https://skillaudit.vercel.app/scan/url \
-            -H "Content-Type: application/json" \
-            -d "{\"url\": \"$SKILL_URL\"}")
-          score=$(echo "$result" | jq -r '.score // empty')
-          if [ -z "$score" ]; then
-            echo "⚠️ Could not retrieve a score – continue anyway."
-          else
-            echo "SkillAudit score: $score"
+          set -euo pipefail
+          for skill_file in skills/okf/SKILL.md skills/okf/references/cli-cheatsheet.md; do
+            echo "Running SkillAudit for ${skill_file}..."
+            if [ ! -f "$skill_file" ]; then
+              echo "❌ Expected skill file not found: ${skill_file}"
+              exit 1
+            fi
+
+            response_file=$(mktemp)
+            http_code=$(jq -Rs '{content: .}' "$skill_file" | curl -sS -o "$response_file" -w "%{http_code}" \
+              -X POST https://skillaudit.vercel.app/scan/content \
+              -H "Content-Type: application/json" \
+              --data-binary @-)
+
+            if [ "$http_code" -lt 200 ] || [ "$http_code" -ge 300 ]; then
+              echo "❌ SkillAudit returned HTTP ${http_code} for ${skill_file}:"
+              cat "$response_file"
+              rm -f "$response_file"
+              exit 1
+            fi
+
+            if ! jq -e . "$response_file" >/dev/null 2>&1; then
+              echo "❌ SkillAudit returned invalid JSON for ${skill_file}:"
+              cat "$response_file"
+              rm -f "$response_file"
+              exit 1
+            fi
+
+            score=$(jq -r 'if (.riskScore | type) == "number" then .riskScore elif (.score | type) == "number" then .score else empty end' "$response_file")
+            rm -f "$response_file"
+
+            if [ -z "$score" ] || ! [[ "$score" =~ ^[0-9]+$ ]]; then
+              echo "❌ SkillAudit returned missing or non-numeric score for ${skill_file}: '${score}'"
+              exit 1
+            fi
+
+            echo "SkillAudit score for ${skill_file}: ${score}"
             if [ "$score" -gt 80 ]; then
-              echo "❌ High risk score ($score). Failing CI."
+              echo "❌ High risk score (${score}) for ${skill_file}. Failing CI."
               exit 1
             else
-              echo "✅ Acceptable score ($score)."
+              echo "✅ Acceptable score (${score}) for ${skill_file}."
             fi
-          fi
+          done
 

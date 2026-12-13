@@ -199,6 +199,7 @@
     searchMatchIds: null,
     lastToolInputArgs: null,
     asmDirection: 'bidirectional',
+    asmEncoding: 'o200k_base',
     asmFormat: 'xml',
     asmResult: null,
     qaResult: null,
@@ -824,40 +825,55 @@
       return;
     }
     var depth = Number(document.getElementById('asm-depth').value);
-    var maxChars = Math.max(1, Math.min(200000, Number(document.getElementById('asm-max-chars').value) || 16000));
-    setPending(true, 'Assembling context...');
-    bridge.callTool('assemble_context', {
+    var maxTokens = Math.max(1, Math.min(50000, Number(document.getElementById('asm-max-tokens').value) || 4000));
+    var rawMaxChars = document.getElementById('asm-max-chars').value.trim();
+    var maxChars = rawMaxChars ? Math.max(1, Math.min(200000, Number(rawMaxChars) || 0)) : 0;
+    var payload = {
       id: id,
       depth: depth,
       direction: state.asmDirection,
-      max_chars: maxChars,
+      max_tokens: maxTokens,
+      token_encoding: state.asmEncoding,
       format: state.asmFormat,
-    }).then(function (res) {
+    };
+    if (maxChars > 0) {
+      payload.max_chars = maxChars;
+    }
+    setPending(true, 'Assembling context...');
+    bridge.callTool('assemble_context', payload).then(function (res) {
       setPending(false);
       if (isResultError(res)) {
         showToast(extractText(res) || 'Context assembly failed.', true);
         return;
       }
       var data = extractStructured(res);
-      if (data) renderAssemblyResult(data, maxChars);
+      if (data) renderAssemblyResult(data, maxTokens, maxChars);
     }).catch(function (err) {
       setPending(false);
       showToast(err.message, true);
     });
   }
 
-  function renderAssemblyResult(res, requestedMaxChars) {
+  function renderAssemblyResult(res, requestedMaxTokens, requestedMaxChars) {
     state.asmResult = res;
-    var maxChars = requestedMaxChars || Number(document.getElementById('asm-max-chars').value) || 16000;
-    var maxTokens = Math.max(1, Math.floor(maxChars / 4));
+    var maxTokens = requestedMaxTokens || Number(document.getElementById('asm-max-tokens').value) || 4000;
+    var rawCharsVal = document.getElementById('asm-max-chars').value.trim();
+    var maxChars = requestedMaxChars !== undefined
+      ? requestedMaxChars
+      : (rawCharsVal ? Number(rawCharsVal) || 0 : 0);
     var totalTokens = res.totalTokens || 0;
     var totalChars = res.totalCharacters || 0;
+    var activeEncoding = res.encoding || state.asmEncoding || 'o200k_base';
 
+    var encLabel = document.getElementById('asm-encoding-label');
+    if (encLabel) encLabel.textContent = activeEncoding;
     document.getElementById('asm-tokens-summary').textContent = totalTokens + ' / ' + maxTokens;
-    document.getElementById('asm-chars-summary').textContent = totalChars + ' / ' + maxChars;
+    document.getElementById('asm-chars-summary').textContent = maxChars > 0
+      ? (totalChars + ' / ' + maxChars)
+      : (totalChars + ' chars');
 
     var tokPct = Math.min(100, Math.round((totalTokens / maxTokens) * 100));
-    var chrPct = Math.min(100, Math.round((totalChars / maxChars) * 100));
+    var chrPct = maxChars > 0 ? Math.min(100, Math.round((totalChars / maxChars) * 100)) : 0;
 
     var tokBar = document.getElementById('asm-tokens-bar');
     tokBar.style.width = tokPct + '%';
@@ -1164,14 +1180,26 @@
     a11y.setSegmentedGroupValue(group, attr, value);
   }
 
+  function syncAssemblerMaxTokens(val) {
+    var clamped = Math.max(1, Math.min(50000, Number(val) || 4000));
+    var range = document.getElementById('asm-max-tokens-range');
+    var input = document.getElementById('asm-max-tokens');
+    if (range) range.value = clamped;
+    if (input) input.value = clamped;
+    return clamped;
+  }
+
   function syncAssemblerMaxChars(val) {
+    if (val === '' || val === null || val === undefined) {
+      var emptyInput = document.getElementById('asm-max-chars');
+      if (emptyInput) emptyInput.value = '';
+      return 0;
+    }
     var clamped = Math.max(1, Math.min(200000, Number(val) || 16000));
     var range = document.getElementById('asm-max-chars-range');
     var input = document.getElementById('asm-max-chars');
     if (range) range.value = clamped;
     if (input) input.value = clamped;
-    var tokEl = document.getElementById('asm-max-tokens-val');
-    if (tokEl) tokEl.textContent = Math.floor(clamped / 4);
     return clamped;
   }
 
@@ -1182,6 +1210,8 @@
     var isAssemblerInput = Boolean(
       (args.depth !== undefined && args.seed_concept === undefined && args.query === undefined) ||
       args.direction !== undefined ||
+      args.max_tokens !== undefined ||
+      args.token_encoding !== undefined ||
       args.max_chars !== undefined ||
       args.format !== undefined
     );
@@ -1222,6 +1252,15 @@
       if (args.direction) {
         state.asmDirection = String(args.direction);
         setSegmentedActive('asm-direction-group', 'data-dir', state.asmDirection);
+      }
+      if (args.max_tokens !== undefined) {
+        syncAssemblerMaxTokens(args.max_tokens);
+      }
+      if (args.token_encoding) {
+        state.asmEncoding = String(args.token_encoding);
+        setSegmentedActive('asm-encoding-group', 'data-enc', state.asmEncoding);
+        var encLabel = document.getElementById('asm-encoding-label');
+        if (encLabel) encLabel.textContent = state.asmEncoding;
       }
       if (args.max_chars !== undefined) {
         syncAssemblerMaxChars(args.max_chars);
@@ -1297,11 +1336,18 @@
       switchView('explorer');
       renderConceptDetail(data);
     } else if (hasOwn(data, 'totalTokens')) {
+      var reqMaxTokens = state.lastToolInputArgs && state.lastToolInputArgs.max_tokens
+        ? syncAssemblerMaxTokens(state.lastToolInputArgs.max_tokens)
+        : undefined;
       var reqMaxChars = state.lastToolInputArgs && state.lastToolInputArgs.max_chars
         ? syncAssemblerMaxChars(state.lastToolInputArgs.max_chars)
-        : undefined;
+        : 0;
+      if (data.encoding) {
+        state.asmEncoding = String(data.encoding);
+        setSegmentedActive('asm-encoding-group', 'data-enc', state.asmEncoding);
+      }
       switchView('assembler');
-      renderAssemblyResult(data, reqMaxChars);
+      renderAssemblyResult(data, reqMaxTokens, reqMaxChars);
     } else if (hasOwn(data, 'answer')) {
       switchView('qa');
       renderQAResult(data);
@@ -1485,10 +1531,24 @@
     depthSlider.addEventListener('input', function () {
       document.getElementById('asm-depth-val').textContent = depthSlider.value;
     });
+    var tokensRange = document.getElementById('asm-max-tokens-range');
+    var tokensInput = document.getElementById('asm-max-tokens');
+    tokensRange.addEventListener('input', function () { syncAssemblerMaxTokens(tokensRange.value); });
+    tokensInput.addEventListener('change', function () { syncAssemblerMaxTokens(tokensInput.value); });
+
+    document.querySelectorAll('#asm-encoding-group .seg-btn').forEach(function (b) {
+      b.addEventListener('click', function () {
+        state.asmEncoding = b.getAttribute('data-enc');
+        setSegmentedActive('asm-encoding-group', 'data-enc', state.asmEncoding);
+        var encLabel = document.getElementById('asm-encoding-label');
+        if (encLabel) encLabel.textContent = state.asmEncoding;
+      });
+    });
+
     var charsRange = document.getElementById('asm-max-chars-range');
     var charsInput = document.getElementById('asm-max-chars');
     charsRange.addEventListener('input', function () { syncAssemblerMaxChars(charsRange.value); });
-    charsInput.addEventListener('change', function () { syncAssemblerMaxChars(charsInput.value); });
+    charsInput.addEventListener('change', function () { syncAssemblerMaxChars(charsInput.value.trim()); });
 
     document.querySelectorAll('#asm-direction-group .seg-btn').forEach(function (b) {
       b.addEventListener('click', function () {

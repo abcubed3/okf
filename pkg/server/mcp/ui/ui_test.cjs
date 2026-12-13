@@ -458,7 +458,7 @@ test('index.html: static DOM/ARIA assertions for labels, segmented groups, live 
   assert.ok(controlCount >= 14, `Expected at least 14 form controls, found ${controlCount}`);
 
   // Every segmented group must have role="group", accessible name, and aria-pressed on .seg-btn buttons.
-  for (const groupId of ['asm-direction-group', 'asm-format-group', 'skill-mode-group']) {
+  for (const groupId of ['asm-direction-group', 'asm-encoding-group', 'asm-format-group', 'skill-mode-group']) {
     const groupRe = new RegExp(`<div\\b([^>]*id="${groupId}"[^>]*)>([\\s\\S]*?)<\\/div>`);
     const gm = html.match(groupRe);
     assert.ok(gm, `Missing segmented group #${groupId}`);
