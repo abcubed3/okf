@@ -6,13 +6,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"net/http"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/abcubed3/okf/pkg/config"
+	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/parser"
 	"github.com/abcubed3/okf/pkg/publish"
 )
@@ -20,12 +19,12 @@ import (
 // RunPush handles the push CLI command for iterative/incremental updates
 func RunPush(args []string) error {
 	bundlePath := "."
-	host := "http://localhost:8080"
+	host := ""
 	apiKey := ""
 	bundleID := ""
 
 	fs := flag.NewFlagSet("push", flag.ContinueOnError)
-	fs.StringVar(&host, "host", host, "OKF Hub host URL")
+	fs.StringVar(&host, "host", "", "OKF Hub host URL (overrides OKF_HUB_HOST and ~/.okf/config.json)")
 	fs.StringVar(&apiKey, "api-key", "", "OKF Hub API Key (overrides env and config)")
 	fs.StringVar(&bundleID, "id", "", "Canonical Hub bundle ID (<org>/<bundle>)")
 	if err := fs.Parse(args); err != nil {
@@ -34,6 +33,11 @@ func RunPush(args []string) error {
 
 	if fs.NArg() > 0 {
 		bundlePath = fs.Arg(0)
+	}
+
+	host = config.GetHost(host)
+	if _, err := hubclient.ValidateHubHostURL(host); err != nil {
+		return err
 	}
 
 	apiKey = config.GetAPIKey(apiKey)
@@ -96,26 +100,22 @@ func RunPush(args []string) error {
 		return fmt.Errorf("failed to serialize push payload: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/api/bundles/push", host)
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(data))
+	req, err := hubclient.NewRequest(context.Background(), http.MethodPost, host, "/api/bundles/push", apiKey, bytes.NewBuffer(data))
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return err
 	}
-
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := hubclient.Do(nil, req, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("network error during push: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		if len(body) > 0 {
-			return fmt.Errorf("server returned error %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		body := hubclient.ReadErrorBody(resp.Body)
+		if body != "" {
+			return fmt.Errorf("server returned error %d: %s", resp.StatusCode, body)
 		}
 		return fmt.Errorf("server returned error code: %d", resp.StatusCode)
 	}

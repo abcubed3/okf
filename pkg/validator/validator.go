@@ -2,6 +2,7 @@
 package validator
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/internal/links"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
@@ -894,19 +896,12 @@ func validateHubTarget(c *bundle.Concept, target string, opts Options, rcache re
 }
 
 func fetchRemoteBundle(opts Options, bundleID string) remoteBundleEntry {
-	apiURL := fmt.Sprintf("%s/api/concepts?bundle=%s", strings.TrimRight(opts.Host, "/"), url.QueryEscape(bundleID))
-	req, reqErr := http.NewRequest("GET", apiURL, nil)
+	pathAndQuery := fmt.Sprintf("/api/concepts?bundle=%s", url.QueryEscape(bundleID))
+	req, reqErr := hubclient.NewRequest(context.Background(), http.MethodGet, opts.Host, pathAndQuery, opts.APIKey, nil)
 	if reqErr != nil {
 		return remoteBundleEntry{unreachable: true, errMsg: reqErr.Error()}
 	}
-	if opts.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+opts.APIKey)
-	}
-	client := opts.HTTPClient
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
-	resp, err := client.Do(req)
+	resp, err := hubclient.Do(opts.HTTPClient, req, 5*time.Second)
 	if err != nil {
 		return remoteBundleEntry{unreachable: true, errMsg: err.Error()}
 	}
@@ -919,6 +914,11 @@ func fetchRemoteBundle(opts Options, bundleID string) remoteBundleEntry {
 		return remoteBundleEntry{unreachable: true, errMsg: fmt.Sprintf("HTTP %d", resp.StatusCode)}
 	}
 
+	raw, err := hubclient.ReadBounded(resp.Body, hubclient.MaxResponseBytes)
+	if err != nil {
+		return remoteBundleEntry{unreachable: true, errMsg: err.Error()}
+	}
+
 	var concepts []struct {
 		ID string `json:"id"`
 	}
@@ -926,11 +926,6 @@ func fetchRemoteBundle(opts Options, bundleID string) remoteBundleEntry {
 		Concepts *[]struct {
 			ID string `json:"id"`
 		} `json:"concepts"`
-	}
-	dec := json.NewDecoder(resp.Body)
-	var raw json.RawMessage
-	if err := dec.Decode(&raw); err != nil {
-		return remoteBundleEntry{unreachable: true, errMsg: err.Error()}
 	}
 	conceptSet := make(map[string]bool)
 	if err := json.Unmarshal(raw, &wrapper); err == nil && wrapper.Concepts != nil {
