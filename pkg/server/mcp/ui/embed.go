@@ -8,7 +8,7 @@ import (
 	"sync"
 )
 
-//go:embed index.html app.css bridge.js markdown.js graph.js app.js
+//go:embed index.html app.css a11y.js bridge.js markdown.js graph.js app.js
 var uiFS embed.FS
 
 var validViews = map[string]bool{
@@ -50,6 +50,10 @@ func buildAllViews() (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read embedded app.css: %w", err)
 	}
+	a11yBytes, err := uiFS.ReadFile("a11y.js")
+	if err != nil {
+		return nil, fmt.Errorf("read embedded a11y.js: %w", err)
+	}
 	bridgeBytes, err := uiFS.ReadFile("bridge.js")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded bridge.js: %w", err)
@@ -69,6 +73,7 @@ func buildAllViews() (map[string]string, error) {
 
 	tmpl := string(tmplBytes)
 	safeCSS := neutralizeClosingTag(string(cssBytes), "style")
+	safeA11y := neutralizeClosingTag(string(a11yBytes), "script")
 	safeBridge := neutralizeClosingTag(string(bridgeBytes), "script")
 	safeMarkdown := neutralizeClosingTag(string(markdownBytes), "script")
 	safeGraph := neutralizeClosingTag(string(graphBytes), "script")
@@ -79,6 +84,7 @@ func buildAllViews() (map[string]string, error) {
 		replacer := strings.NewReplacer(
 			"{{INITIAL_VIEW}}", view,
 			"{{APP_CSS}}", safeCSS,
+			"{{A11Y_JS}}", safeA11y,
 			"{{BRIDGE_JS}}", safeBridge,
 			"{{MARKDOWN_JS}}", safeMarkdown,
 			"{{GRAPH_JS}}", safeGraph,

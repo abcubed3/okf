@@ -179,6 +179,7 @@
     return;
   }
 
+  var a11y = global.OKFA11y;
   var bridge = global.OKFMCPBridge;
   var md = global.OKFMarkdown;
 
@@ -216,11 +217,17 @@
   function showToast(msg, isErr) {
     var el = document.getElementById('toast-banner');
     if (!el) return;
-    el.textContent = msg;
     el.className = isErr ? 'toast-banner error' : 'toast-banner';
     el.hidden = false;
+    a11y.announceLive(el, msg, {
+      role: isErr ? 'alert' : 'status',
+      politeness: isErr ? 'assertive' : 'polite',
+    });
     clearTimeout(showToast._timer);
-    showToast._timer = setTimeout(function () { el.hidden = true; }, 3500);
+    showToast._timer = setTimeout(function () {
+      el.hidden = true;
+      a11y.announceLive(el, '', { role: 'status', politeness: 'polite' });
+    }, 3500);
   }
 
   function setPending(isPending, label) {
@@ -232,7 +239,28 @@
     }
     if (!badge) return;
     badge.hidden = pendingCount === 0;
-    if (isPending && label) badge.textContent = label;
+    if (isPending && label) {
+      a11y.announceLive(badge, label, { role: 'status', politeness: 'polite' });
+    } else if (pendingCount === 0) {
+      a11y.announceLive(badge, '', { role: 'status', politeness: 'polite' });
+    }
+  }
+
+  function syncThemeUI(isDark) {
+    var sun = document.getElementById('sun-icon');
+    var moon = document.getElementById('moon-icon');
+    if (sun) sun.hidden = !isDark;
+    if (moon) moon.hidden = isDark;
+    a11y.syncPressedState(document.getElementById('theme-btn'), isDark);
+  }
+
+  function syncNavActive(activeId) {
+    document.querySelectorAll('#exp-nav-tree .nav-item').forEach(function (el) {
+      var isCurrent = el.getAttribute('data-id') === activeId;
+      el.classList.toggle('active', isCurrent);
+      if (isCurrent) el.setAttribute('aria-current', 'true');
+      else el.removeAttribute('aria-current');
+    });
   }
 
   function isResultError(res) {
@@ -424,9 +452,7 @@
     if (state.activeConceptId) {
       renderActiveBacklinks(state.activeConceptId);
       if (state.graph) state.graph.setActive(state.activeConceptId);
-      document.querySelectorAll('#exp-nav-tree .nav-item').forEach(function (el) {
-        el.classList.toggle('active', el.getAttribute('data-id') === state.activeConceptId);
-      });
+      syncNavActive(state.activeConceptId);
     }
   }
 
@@ -487,31 +513,30 @@
       groups[grp].push(c);
     });
 
-    document.getElementById('exp-count').textContent = count + (count === 1 ? ' concept' : ' concepts');
+    a11y.announceLive(
+      document.getElementById('exp-count'),
+      count + (count === 1 ? ' concept' : ' concepts'),
+      { role: 'status', politeness: 'polite' }
+    );
 
     var nav = document.getElementById('exp-nav-tree');
     nav.innerHTML = Object.keys(groups).sort().map(function (gName) {
       var dot = global.OKFGraph.typeColor(gName);
       var lis = groups[gName].map(function (c) {
-        var cls = 'nav-item' + (state.activeConceptId === c.id ? ' active' : '');
+        var isCurrent = state.activeConceptId === c.id;
+        var cls = 'nav-item' + (isCurrent ? ' active' : '');
+        var ariaCurrent = isCurrent ? ' aria-current="true"' : '';
         var lblCls = 'nav-item-label' + ((c.status || '').toLowerCase() === 'deprecated' ? ' nav-item-deprecated' : '');
-        return '<li class="' + cls + '" data-id="' + esc(c.id) + '" tabindex="0" role="button">' +
+        return '<li><button type="button" class="' + cls + '" data-id="' + esc(c.id) + '"' + ariaCurrent + '>' +
           '<span class="' + lblCls + '" title="' + esc(c.id) + '">' + esc(c.title || c.id) + '</span>' +
-          '</li>';
+          '</button></li>';
       }).join('');
       return '<div class="nav-group-title"><span class="nav-dot" style="background:' + dot + '"></span>' + esc(gName) + '</div><ul class="nav-list">' + lis + '</ul>';
     }).join('');
 
     nav.querySelectorAll('.nav-item[data-id]').forEach(function (item) {
-      function activate() {
+      item.addEventListener('click', function () {
         inspectConcept(item.getAttribute('data-id'));
-      }
-      item.addEventListener('click', activate);
-      item.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          activate();
-        }
       });
     });
 
@@ -560,11 +585,12 @@
     }
     if (Array.isArray(c.parameters) && c.parameters.length > 0) {
       html += '<div class="param-builder"><strong>Parameters (Preview Only)</strong>';
-      c.parameters.forEach(function (p) {
+      c.parameters.forEach(function (p, idx) {
         var req = p.required ? ' *' : '';
+        var inputId = uidPrefix + '-param-' + idx;
         html += '<div class="param-row">' +
-          '<label>' + esc(p.name) + ' (' + esc(p.type) + ')' + req + '</label>' +
-          '<input type="text" class="param-preview-input" data-prefix="' + esc(uidPrefix) + '" data-param="' + esc(p.name) + '" placeholder="' + esc(p.type) + '">' +
+          '<label for="' + esc(inputId) + '">' + esc(p.name) + ' (' + esc(p.type) + ')' + req + '</label>' +
+          '<input id="' + esc(inputId) + '" type="text" class="param-preview-input" data-prefix="' + esc(uidPrefix) + '" data-param="' + esc(p.name) + '" placeholder="' + esc(p.type) + '">' +
           '</div>';
       });
       html += '<div class="muted-note" id="' + esc(uidPrefix) + '-preview-out"></div></div>';
@@ -727,9 +753,7 @@
     }
 
     if (state.graph) state.graph.setActive(c.id);
-    document.querySelectorAll('#exp-nav-tree .nav-item').forEach(function (el) {
-      el.classList.toggle('active', el.getAttribute('data-id') === c.id);
-    });
+    syncNavActive(c.id);
   }
 
   function inspectConcept(id) {
@@ -1026,6 +1050,7 @@
 
     var errBanner = document.getElementById('skill-error-banner');
     errBanner.hidden = true;
+    a11y.announceLive(errBanner, '', { role: 'alert', politeness: 'assertive' });
     setPending(true, 'Exporting skill...');
 
     var args = { name: name, include_attestations: incAtt };
@@ -1037,8 +1062,11 @@
       .then(function (res) {
         setPending(false);
         if (isResultError(res)) {
-          errBanner.textContent = extractText(res) || 'Failed to export skill.';
           errBanner.hidden = false;
+          a11y.announceLive(errBanner, extractText(res) || 'Failed to export skill.', {
+            role: 'alert',
+            politeness: 'assertive',
+          });
           return;
         }
         var data = extractStructured(res);
@@ -1046,8 +1074,11 @@
       })
       .catch(function (err) {
         setPending(false);
-        errBanner.textContent = err.message;
         errBanner.hidden = false;
+        a11y.announceLive(errBanner, err.message, {
+          role: 'alert',
+          politeness: 'assertive',
+        });
       });
   }
 
@@ -1087,10 +1118,16 @@
 
   function renderGovernanceResult(res) {
     var sum = document.getElementById('gov-summary');
-    sum.innerHTML =
+    var sumHtml =
       '<span class="trust-badge ' + (res.valid ? 'status-stable' : 'status-deprecated') + '">' + (res.valid ? 'Valid' : 'Has Errors') + '</span>' +
       '<span class="trust-badge status-deprecated">' + esc(res.error_count || 0) + ' Errors</span>' +
       '<span class="trust-badge status-draft">' + esc(res.warning_count || 0) + ' Warnings</span>';
+    var sumText = (res.valid ? 'Valid' : 'Has Errors') + ', ' + (res.error_count || 0) + ' Errors, ' + (res.warning_count || 0) + ' Warnings';
+    a11y.announceLive(sum, sumText, {
+      role: 'status',
+      politeness: 'polite',
+      html: sumHtml,
+    });
 
     var filter = document.getElementById('gov-severity-filter').value;
     var issues = (res.issues || []).filter(function (iss) {
@@ -1124,9 +1161,7 @@
   function setSegmentedActive(groupId, attr, value) {
     var group = document.getElementById(groupId);
     if (!group) return;
-    group.querySelectorAll('.seg-btn').forEach(function (b) {
-      b.classList.toggle('active', b.getAttribute(attr) === value);
-    });
+    a11y.setSegmentedGroupValue(group, attr, value);
   }
 
   function syncAssemblerMaxChars(val) {
@@ -1314,8 +1349,7 @@
       if (bridge.clearHostThemeOverrides) bridge.clearHostThemeOverrides();
       var dark = !document.documentElement.classList.contains('dark');
       document.documentElement.classList.toggle('dark', dark);
-      document.getElementById('sun-icon').hidden = !dark;
-      document.getElementById('moon-icon').hidden = dark;
+      syncThemeUI(dark);
     });
 
     ['exp-search', 'exp-filter-type', 'exp-filter-tag', 'exp-filter-status', 'exp-filter-trust', 'exp-exclude-deprecated']
@@ -1553,6 +1587,7 @@
     );
 
     bindUIEvents();
+    syncThemeUI(document.documentElement.classList.contains('dark'));
     switchView(state.activeView, { deferNetwork: true });
 
     // Register all bridge handlers BEFORE calling connect()
@@ -1572,16 +1607,12 @@
       showToast('Tool execution cancelled.', true);
     });
     bridge.on('hostContextChanged', function () {
-      var dark = document.documentElement.classList.contains('dark');
-      document.getElementById('sun-icon').hidden = !dark;
-      document.getElementById('moon-icon').hidden = dark;
+      syncThemeUI(document.documentElement.classList.contains('dark'));
     });
 
     bridge.connect().then(function () {
       applyCapabilityGating();
-      var dark = document.documentElement.classList.contains('dark');
-      document.getElementById('sun-icon').hidden = !dark;
-      document.getElementById('moon-icon').hidden = dark;
+      syncThemeUI(document.documentElement.classList.contains('dark'));
       loadBundleGraph();
       if (state.activeView === 'governance' && !state.govResult) {
         runValidation();

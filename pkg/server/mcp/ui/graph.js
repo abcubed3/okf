@@ -248,20 +248,9 @@
       updateViewBox();
     }
 
-    function positionTooltip(ev) {
-      if (!tooltipElement) return;
-      var rect = svgElement.getBoundingClientRect();
-      var x = 14;
-      var y = 42;
-      if (ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
-        x = ev.clientX - rect.left + 12;
-        y = ev.clientY - rect.top + 12;
-      }
-      var maxLeft = Math.max(8, rect.width - 248);
-      var maxTop = Math.max(8, rect.height - 60);
-      tooltipElement.style.left = Math.max(8, Math.min(maxLeft, x)) + 'px';
-      tooltipElement.style.top = Math.max(8, Math.min(maxTop, y)) + 'px';
-    }
+    var tooltipCtrl = (tooltipElement && global.OKFA11y && typeof global.OKFA11y.createAccessibleTooltip === 'function')
+      ? global.OKFA11y.createAccessibleTooltip(tooltipElement, svgElement)
+      : null;
 
     function selectNode(nodeId) {
       activeId = nodeId;
@@ -286,7 +275,8 @@
         document.activeElement &&
         svgElement.contains(document.activeElement)
       );
-      if (tooltipElement) tooltipElement.hidden = true;
+      if (tooltipCtrl) tooltipCtrl.hide(true);
+      else if (tooltipElement) tooltipElement.hidden = true;
       while (svgElement.firstChild) svgElement.removeChild(svgElement.firstChild);
 
       var defs = svgEl('defs');
@@ -389,20 +379,13 @@
           }
         });
 
-        g.addEventListener('mouseenter', function (ev) {
-          if (!tooltipElement) return;
-          tooltipElement.hidden = false;
-          tooltipElement.innerHTML = '<strong>' + escapeFallback(n.title || n.id) +
-            '</strong><div>' + escapeFallback(n.type || '') + ' · ' +
-            escapeFallback(n.trust_tier || 'unverified') + '</div>';
-          positionTooltip(ev);
-        });
-
-        g.addEventListener('mousemove', positionTooltip);
-
-        g.addEventListener('mouseleave', function () {
-          if (tooltipElement) tooltipElement.hidden = true;
-        });
+        if (tooltipCtrl) {
+          tooltipCtrl.bindTrigger(g, function () {
+            return '<strong>' + escapeFallback(n.title || n.id) +
+              '</strong><div>' + escapeFallback(n.type || '') + ' · ' +
+              escapeFallback(n.trust_tier || 'unverified') + '</div>';
+          });
+        }
 
         if (isSel && shouldRestoreFocus) {
           g._restoreFocus = true;

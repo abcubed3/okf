@@ -24,21 +24,21 @@
   </nav>
 
   <div class="header-actions">
-    <span class="pending-badge" id="pending-badge" hidden>Loading...</span>
+    <span class="pending-badge" id="pending-badge" role="status" aria-live="polite" aria-atomic="true" hidden>Loading...</span>
     <button type="button" class="ctrl-btn" id="refresh-btn" title="Reload bundle graph from server">Refresh</button>
-    <button type="button" class="icon-btn" id="theme-btn" title="Toggle light/dark theme" aria-label="Toggle theme">
-      <svg id="sun-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" hidden>
+    <button type="button" class="icon-btn" id="theme-btn" title="Toggle light/dark theme" aria-label="Toggle theme" aria-pressed="false">
+      <svg id="sun-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" hidden>
         <circle cx="12" cy="12" r="4"/>
         <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
       </svg>
-      <svg id="moon-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+      <svg id="moon-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
         <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
       </svg>
     </button>
   </div>
 </header>
 
-<div class="toast-banner" id="toast-banner" hidden></div>
+<div class="toast-banner" id="toast-banner" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 
 <main class="view-container">
 
@@ -47,10 +47,10 @@
     <aside class="explorer-sidebar">
       <div class="sidebar-filters">
         <div class="search-wrap">
-          <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <svg class="search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
           </svg>
-          <input id="exp-search" type="search" placeholder="Search concepts..." autocomplete="off">
+          <input id="exp-search" type="search" placeholder="Search concepts..." aria-label="Search concepts" autocomplete="off">
         </div>
         <div class="filter-grid">
           <select id="exp-filter-type" aria-label="Filter by type">
@@ -77,8 +77,8 @@
           <span>Hide deprecated</span>
         </label>
       </div>
-      <div class="sidebar-count" id="exp-count">0 concepts</div>
-      <nav class="nav-tree" id="exp-nav-tree"></nav>
+      <div class="sidebar-count" id="exp-count" role="status" aria-live="polite" aria-atomic="true">0 concepts</div>
+      <nav class="nav-tree" id="exp-nav-tree" aria-label="Concepts navigation"></nav>
       <div class="sidebar-footer">
         <button type="button" class="ctrl-btn full-width" id="exp-log-btn">Update Log</button>
       </div>
@@ -103,7 +103,7 @@
         </div>
         <div class="graph-stage" id="graph-stage">
           <svg id="graph-canvas" aria-label="Knowledge graph"></svg>
-          <div class="graph-tooltip" id="graph-tooltip" hidden></div>
+          <div class="graph-tooltip" id="graph-tooltip" role="tooltip" hidden></div>
           <div class="graph-hint" id="graph-hint">Click a node or sidebar concept to inspect</div>
         </div>
       </div>
@@ -193,27 +193,27 @@
         </div>
 
         <div class="form-row">
-          <label>Direction</label>
-          <div class="segmented" id="asm-direction-group" role="group" aria-label="Traversal direction">
-            <button type="button" class="seg-btn" data-dir="outbound">Outbound</button>
-            <button type="button" class="seg-btn" data-dir="inbound">Inbound</button>
-            <button type="button" class="seg-btn active" data-dir="bidirectional">Bidirectional</button>
+          <span class="form-label" id="asm-direction-label">Direction</span>
+          <div class="segmented" id="asm-direction-group" role="group" aria-labelledby="asm-direction-label">
+            <button type="button" class="seg-btn" data-dir="outbound" aria-pressed="false">Outbound</button>
+            <button type="button" class="seg-btn" data-dir="inbound" aria-pressed="false">Inbound</button>
+            <button type="button" class="seg-btn active" data-dir="bidirectional" aria-pressed="true">Bidirectional</button>
           </div>
         </div>
 
         <div class="form-row">
-          <label for="asm-max-chars">Max Characters (1–200,000) · Derived Max Tokens: <strong id="asm-max-tokens-val">4000</strong></label>
+          <label id="asm-max-chars-label" for="asm-max-chars">Max Characters (1–200,000) · Derived Max Tokens: <strong id="asm-max-tokens-val">4000</strong></label>
           <div class="inline-pair">
-            <input id="asm-max-chars-range" type="range" min="500" max="200000" step="500" value="16000">
+            <input id="asm-max-chars-range" type="range" min="500" max="200000" step="500" value="16000" aria-labelledby="asm-max-chars-label">
             <input id="asm-max-chars" type="number" min="1" max="200000" value="16000">
           </div>
         </div>
 
         <div class="form-row">
-          <label>Format</label>
-          <div class="segmented" id="asm-format-group" role="group" aria-label="Output format">
-            <button type="button" class="seg-btn active" data-fmt="xml">XML</button>
-            <button type="button" class="seg-btn" data-fmt="markdown">Markdown</button>
+          <span class="form-label" id="asm-format-label">Format</span>
+          <div class="segmented" id="asm-format-group" role="group" aria-labelledby="asm-format-label">
+            <button type="button" class="seg-btn active" data-fmt="xml" aria-pressed="true">XML</button>
+            <button type="button" class="seg-btn" data-fmt="markdown" aria-pressed="false">Markdown</button>
           </div>
         </div>
 
@@ -352,7 +352,7 @@
         <div class="form-actions">
           <button type="button" class="ctrl-btn primary-btn" id="skill-generate-btn">Export Skill</button>
         </div>
-        <div class="error-banner" id="skill-error-banner" hidden></div>
+        <div class="error-banner" id="skill-error-banner" role="alert" aria-live="assertive" aria-atomic="true" hidden></div>
       </div>
 
       <div class="panel-card skill-preview">
@@ -362,9 +362,9 @@
             <span class="muted-note" id="skill-stats">0 chars · 0 lines</span>
           </div>
           <div class="preview-actions">
-            <div class="segmented" id="skill-mode-group">
-              <button type="button" class="seg-btn active" data-mode="raw">Raw</button>
-              <button type="button" class="seg-btn" data-mode="rendered">Rendered</button>
+            <div class="segmented" id="skill-mode-group" role="group" aria-label="Skill preview mode">
+              <button type="button" class="seg-btn active" data-mode="raw" aria-pressed="true">Raw</button>
+              <button type="button" class="seg-btn" data-mode="rendered" aria-pressed="false">Rendered</button>
             </div>
             <button type="button" class="ctrl-btn" id="skill-copy-btn">Copy SKILL.md</button>
           </div>
@@ -384,7 +384,7 @@
           <p class="muted-note">Runs offline conformance checks via <code>validate_bundle</code> against the currently loaded bundle.</p>
         </div>
         <div class="gov-controls">
-          <div class="gov-summary" id="gov-summary"></div>
+          <div class="gov-summary" id="gov-summary" role="status" aria-live="polite" aria-atomic="true"></div>
           <select id="gov-severity-filter" class="ctrl-select" aria-label="Filter by severity">
             <option value="">All severities</option>
             <option value="ERROR">Errors only</option>
@@ -414,6 +414,7 @@
 
 </main>
 
+<script>{{A11Y_JS}}</script>
 <script>{{BRIDGE_JS}}</script>
 <script>{{MARKDOWN_JS}}</script>
 <script>{{GRAPH_JS}}</script>

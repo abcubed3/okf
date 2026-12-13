@@ -55,6 +55,14 @@ func TestGenerate(t *testing.T) {
 		`<!-- Schema.org JSON-LD Graph Bridge -->`,
 		`"Dataset"`,
 		`"TechArticle"`,
+		`<main class="main">`,
+		`<label class="ctrl-label" for="layout-select">Layout</label>`,
+		`aria-label="Search concepts"`,
+		`aria-label="Filter by concept type"`,
+		`aria-label="Concepts navigation"`,
+		`aria-label="Close update log"`,
+		`aria-pressed="false"`,
+		`aria-current`,
 	}
 
 	for _, expected := range expectedSubstrings {
