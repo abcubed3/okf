@@ -117,10 +117,10 @@ test('app helpers: isOfflineQAResult reads structured offline flag', () => {
 });
 
 test('graph: typeColor uses word boundaries so stable reference is not matched as table', () => {
-  assert.equal(graph.typeColor('stable reference'), '#10b981');
-  assert.equal(graph.typeColor('BigQuery Table'), '#3b82f6');
-  assert.equal(graph.typeColor('Attested Computation'), '#ec4899');
-  assert.equal(graph.typeColor('Unknown Kind'), '#94a3b8');
+  assert.equal(graph.typeColor('stable reference'), '#047857');
+  assert.equal(graph.typeColor('BigQuery Table'), '#1d4ed8');
+  assert.equal(graph.typeColor('Attested Computation'), '#be185d');
+  assert.equal(graph.typeColor('Unknown Kind'), '#475569');
 });
 
 test('bridge: CSS variable guard, theme override clear, request timeout, and teardown', async () => {
