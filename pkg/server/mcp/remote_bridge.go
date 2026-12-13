@@ -16,6 +16,10 @@ import (
 
 	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/internal/links"
+	"github.com/abcubed3/okf/pkg/telemetry"
+	"go.opentelemetry.io/otel/baggage"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const bridgeMaxMessageBytes = 10 * 1024 * 1024 // 10MB
@@ -26,6 +30,7 @@ type RemoteBridgeConfig struct {
 	Host        string
 	APIKey      string
 	Traceparent string
+	Propagator  propagation.TextMapPropagator
 	HTTPClient  *http.Client
 	In          io.Reader
 	Out         io.Writer
@@ -57,13 +62,17 @@ func RunRemoteBridge(ctx context.Context, cfg RemoteBridgeConfig) error {
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 60 * time.Second}
 	}
-	if cfg.Traceparent == "" {
-		cfg.Traceparent = os.Getenv("TRACEPARENT")
+	prop := cfg.Propagator
+	if prop == nil {
+		prop = telemetry.NewPropagator()
 	}
+	baseCtx := seedBridgeContext(ctx, prop, cfg.Traceparent)
 
 	b := &remoteBridge{
-		cfg:      cfg,
-		endpoint: endpoint,
+		cfg:        cfg,
+		endpoint:   endpoint,
+		propagator: prop,
+		baseCtx:    baseCtx,
 	}
 
 	_, _ = fmt.Fprintf(cfg.ErrOut, "OKF remote MCP bridge connected: bundle=%s endpoint=%s\n", bundleID, endpoint)
@@ -72,7 +81,7 @@ func RunRemoteBridge(ctx context.Context, cfg RemoteBridgeConfig) error {
 	scanner.Buffer(make([]byte, 0, 64*1024), bridgeMaxMessageBytes)
 
 	for scanner.Scan() {
-		if ctx.Err() != nil {
+		if baseCtx.Err() != nil {
 			break
 		}
 		line := bytes.TrimSpace(scanner.Bytes())
@@ -84,7 +93,7 @@ func RunRemoteBridge(ctx context.Context, cfg RemoteBridgeConfig) error {
 		copy(payload, line)
 		b.recordInitLifecycle(payload)
 
-		if err := b.forwardMessage(ctx, payload); err != nil {
+		if err := b.forwardMessage(baseCtx, payload); err != nil {
 			_, _ = fmt.Fprintf(cfg.ErrOut, "remote MCP bridge error: %v\n", err)
 			return err
 		}
@@ -108,13 +117,58 @@ func validateRemoteHostURL(rawHost, bundleID string) (string, error) {
 }
 
 type remoteBridge struct {
-	cfg      RemoteBridgeConfig
-	endpoint string
+	cfg        RemoteBridgeConfig
+	endpoint   string
+	propagator propagation.TextMapPropagator
+	baseCtx    context.Context
 
 	mu              sync.Mutex
 	sessionID       string
 	initReq         []byte
 	initializedNote []byte
+}
+
+func seedBridgeContext(ctx context.Context, prop propagation.TextMapPropagator, fallbackTraceparent string) context.Context {
+	if prop == nil {
+		return ctx
+	}
+	carrier := propagation.MapCarrier{}
+	if !trace.SpanContextFromContext(ctx).IsValid() {
+		tp := strings.TrimSpace(fallbackTraceparent)
+		if tp == "" {
+			tp = strings.TrimSpace(os.Getenv("TRACEPARENT"))
+		}
+		if tp != "" {
+			carrier["traceparent"] = tp
+		}
+		if ts := strings.TrimSpace(os.Getenv("TRACESTATE")); ts != "" {
+			carrier["tracestate"] = ts
+		}
+	}
+	if baggage.FromContext(ctx).Len() == 0 {
+		if bag := strings.TrimSpace(os.Getenv("BAGGAGE")); bag != "" {
+			carrier["baggage"] = bag
+		}
+	}
+	if len(carrier) == 0 {
+		return ctx
+	}
+	return prop.Extract(ctx, carrier)
+}
+
+func extractPayloadMetaContext(ctx context.Context, prop propagation.TextMapPropagator, payload []byte) context.Context {
+	if prop == nil || !bytes.Contains(payload, []byte(`"_meta"`)) {
+		return ctx
+	}
+	var envelope struct {
+		Params struct {
+			Meta map[string]any `json:"_meta"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal(payload, &envelope); err != nil || len(envelope.Params.Meta) == 0 {
+		return ctx
+	}
+	return extractMetaContext(ctx, prop, envelope.Params.Meta)
 }
 
 func (b *remoteBridge) recordInitLifecycle(payload []byte) {
@@ -135,7 +189,8 @@ func (b *remoteBridge) recordInitLifecycle(payload []byte) {
 }
 
 func (b *remoteBridge) forwardMessage(ctx context.Context, payload []byte) error {
-	status, err := b.doPost(ctx, payload, true)
+	msgCtx := extractPayloadMetaContext(ctx, b.propagator, payload)
+	status, err := b.doPost(msgCtx, payload, true)
 	if err != nil {
 		return err
 	}
@@ -151,15 +206,15 @@ func (b *remoteBridge) forwardMessage(ctx context.Context, payload []byte) error
 			return fmt.Errorf("remote MCP session expired (HTTP 404) and no initialize payload was cached")
 		}
 		_, _ = fmt.Fprintf(b.cfg.ErrOut, "remote MCP session expired (HTTP 404); re-initializing...\n")
-		if _, err := b.doPost(ctx, initReq, false); err != nil {
+		if _, err := b.doPost(msgCtx, initReq, false); err != nil {
 			return fmt.Errorf("session re-initialization failed: %w", err)
 		}
 		if len(initNote) > 0 {
-			if _, err := b.doPost(ctx, initNote, false); err != nil {
+			if _, err := b.doPost(msgCtx, initNote, false); err != nil {
 				return fmt.Errorf("session notifications/initialized failed: %w", err)
 			}
 		}
-		retryStatus, err := b.doPost(ctx, payload, true)
+		retryStatus, err := b.doPost(msgCtx, payload, true)
 		if err != nil {
 			return err
 		}
@@ -180,8 +235,8 @@ func (b *remoteBridge) doPost(ctx context.Context, payload []byte, writeOutput b
 	if b.cfg.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+b.cfg.APIKey)
 	}
-	if b.cfg.Traceparent != "" {
-		req.Header.Set("traceparent", b.cfg.Traceparent)
+	if b.propagator != nil {
+		b.propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
 	}
 
 	b.mu.Lock()
@@ -280,7 +335,11 @@ func (b *remoteBridge) teardownSession() {
 	if sid == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	base := b.baseCtx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(base), 5*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, b.endpoint, nil)
 	if err != nil {
@@ -290,8 +349,8 @@ func (b *remoteBridge) teardownSession() {
 	if b.cfg.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+b.cfg.APIKey)
 	}
-	if b.cfg.Traceparent != "" {
-		req.Header.Set("traceparent", b.cfg.Traceparent)
+	if b.propagator != nil {
+		b.propagator.Inject(ctx, propagation.HeaderCarrier(req.Header))
 	}
 	resp, err := b.cfg.HTTPClient.Do(req)
 	if err == nil && resp != nil {

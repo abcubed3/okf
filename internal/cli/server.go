@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/abcubed3/okf/pkg/config"
 	"github.com/abcubed3/okf/pkg/parser"
@@ -28,6 +31,10 @@ func RunServer(args []string) error {
 	remote := fs.Bool("remote", false, "Proxy requests to the hosted MCP server on the OKF Hub")
 	host := fs.String("host", "", "OKF Hub host URL (overrides OKF_HUB_HOST and ~/.okf/config.json)")
 	apiKey := fs.String("api-key", "", "OKF Hub API Key (overrides OKF_HUB_API_KEY and ~/.okf/config.json)")
+	otelEndpoint := fs.String("otel-endpoint", "", "OTLP endpoint URL or host:port for OpenTelemetry traces and metrics (overrides OTEL_EXPORTER_OTLP_ENDPOINT)")
+	otelProtocol := fs.String("otel-protocol", "", "OTLP transport protocol: 'http/protobuf' or 'grpc' (overrides OTEL_EXPORTER_OTLP_PROTOCOL)")
+	otelServiceName := fs.String("otel-service-name", "", "OpenTelemetry service.name resource attribute (overrides OTEL_SERVICE_NAME)")
+	otelInsecure := fs.Bool("otel-insecure", false, "Allow insecure (non-TLS) OTLP connections")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -38,6 +45,27 @@ func RunServer(args []string) error {
 			portSet = true
 		}
 	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	otelProviders, err := telemetry.InitOTel(ctx, telemetry.OTelConfig{
+		Endpoint:       *otelEndpoint,
+		Protocol:       *otelProtocol,
+		Insecure:       *otelInsecure,
+		ServiceName:    *otelServiceName,
+		ServiceVersion: Version,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to initialize OpenTelemetry: %w", err)
+	}
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := otelProviders.Shutdown(shutdownCtx); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: failed to shut down OpenTelemetry: %v\n", err)
+		}
+	}()
 
 	if *remote {
 		if *transport != "stdio" || portSet {
@@ -50,10 +78,11 @@ func RunServer(args []string) error {
 		resolvedHost := config.GetHost(*host)
 		resolvedKey := config.GetAPIKey(*apiKey)
 		telemetry.SendEvent("mcp_start_remote", target)
-		return mcp.RunRemoteBridge(context.Background(), mcp.RemoteBridgeConfig{
-			BundleID: target,
-			Host:     resolvedHost,
-			APIKey:   resolvedKey,
+		return mcp.RunRemoteBridge(ctx, mcp.RemoteBridgeConfig{
+			BundleID:   target,
+			Host:       resolvedHost,
+			APIKey:     resolvedKey,
+			Propagator: otelProviders.Propagator,
 		})
 	}
 
@@ -68,12 +97,14 @@ func RunServer(args []string) error {
 		return fmt.Errorf("failed to resolve absolute path for bundle: %w", err)
 	}
 
-	srv, err := mcp.NewMCPServer(absPath)
+	srv, err := mcp.NewMCPServerWithOptions(absPath, mcp.Options{
+		TracerProvider: otelProviders.TracerProvider,
+		MeterProvider:  otelProviders.MeterProvider,
+		Propagator:     otelProviders.Propagator,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to initialize MCP server: %w", err)
 	}
-
-	ctx := context.Background()
 
 	if *transport == "http" {
 		resolvedToken := resolveMCPToken(*token)
@@ -83,7 +114,7 @@ func RunServer(args []string) error {
 		}
 		srv.Token = resolvedToken
 		fmt.Fprintf(os.Stderr, "Starting OKF MCP Server over HTTP at http://%s...\n", addr)
-		if err := srv.StartHTTP(addr); err != nil {
+		if err := srv.StartHTTPContext(ctx, addr); err != nil {
 			return fmt.Errorf("server failed: %w", err)
 		}
 	} else {

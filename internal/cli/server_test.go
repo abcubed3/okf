@@ -149,3 +149,33 @@ func TestRunServer_HTTPDefaultLoopbackBind(t *testing.T) {
 		t.Errorf("expected bind error to reference default loopback address %q, got: %v", wantAddr, err)
 	}
 }
+
+func TestRunServer_OTelInvalidProtocol(t *testing.T) {
+	t.Setenv("OTEL_SDK_DISABLED", "")
+	err := RunServer([]string{
+		"--otel-endpoint", "http://127.0.0.1:4318",
+		"--otel-protocol", "unsupported",
+		"--bundle", "../../testdata/bundles/sample",
+	})
+	if err == nil {
+		t.Fatalf("expected error for unsupported --otel-protocol, got nil")
+	}
+	if !strings.Contains(err.Error(), "unsupported OTLP protocol") {
+		t.Errorf("error = %q, want mention of unsupported OTLP protocol", err.Error())
+	}
+}
+
+func TestRunServer_OTelSDKDisabledSkipsInvalidProtocol(t *testing.T) {
+	t.Setenv("OTEL_SDK_DISABLED", "true")
+	err := RunServer([]string{
+		"--otel-endpoint", "http://127.0.0.1:4318",
+		"--otel-protocol", "unsupported",
+		"--bundle", "/nonexistent/path/for/otel/disabled/test",
+	})
+	if err == nil {
+		t.Fatalf("expected bundle path error, got nil")
+	}
+	if strings.Contains(err.Error(), "OpenTelemetry") {
+		t.Errorf("expected OTEL_SDK_DISABLED=true to bypass OTel init, got: %v", err)
+	}
+}
