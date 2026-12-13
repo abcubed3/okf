@@ -23,8 +23,12 @@ type AskOptions struct {
 	APIKey string
 	// Depth is the BFS graph traversal depth (defaults to 2).
 	Depth int
-	// MaxChars is the character budget for assembled context (defaults to 16000).
+	// MaxChars is the character budget for assembled context (defaults to 16000 when MaxTokens is not set).
 	MaxChars int
+	// MaxTokens is the optional token budget for assembled context (disables default character cap when set without MaxChars).
+	MaxTokens int
+	// TokenEncoding is the optional tokenizer encoding ("o200k_base", "cl100k_base", or "heuristic").
+	TokenEncoding string
 	// SeedConcept explicitly targets a starting concept ID instead of auto-matching.
 	SeedConcept string
 	// Graph is an optional pre-built ConceptGraph for the bundle.
@@ -216,13 +220,21 @@ func AskBundle(ctx context.Context, b *bundle.Bundle, query string, opts AskOpti
 		return nil, fmt.Errorf("no concepts found in bundle to answer query")
 	}
 
-	maxChars := opts.MaxChars
-	if maxChars <= 0 {
-		maxChars = assemblyOpts.MaxCharacters
-	}
 	assemblyOpts.MaxDepth = depth
-	assemblyOpts.MaxCharacters = maxChars
-	assemblyOpts.MaxTokens = maxChars / 4
+	switch {
+	case opts.MaxTokens > 0 && opts.MaxChars <= 0:
+		assemblyOpts.MaxTokens = opts.MaxTokens
+		assemblyOpts.MaxCharacters = 0
+	case opts.MaxChars > 0 && opts.MaxTokens <= 0:
+		assemblyOpts.MaxCharacters = opts.MaxChars
+		assemblyOpts.MaxTokens = 0
+	case opts.MaxChars > 0 && opts.MaxTokens > 0:
+		assemblyOpts.MaxCharacters = opts.MaxChars
+		assemblyOpts.MaxTokens = opts.MaxTokens
+	}
+	if opts.TokenEncoding != "" {
+		assemblyOpts.TokenEncoding = opts.TokenEncoding
+	}
 
 	// 1. Graph assembly
 	graph := opts.Graph

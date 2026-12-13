@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/tiktoken-go/tokenizer"
 )
 
 func TestDefaultOptionsMaxHops(t *testing.T) {
@@ -484,5 +485,374 @@ func TestAssembleContextWarmGraphAllocs(t *testing.T) {
 		if allocs > maxWarmAllocs {
 			t.Errorf("warm graph %s AssembleContext allocated %.1f allocs/run, want <= %d", format, allocs, maxWarmAllocs)
 		}
+	}
+}
+
+func BenchmarkAssembleContextHeuristic(b *testing.B) {
+	bundleObj := bundle.NewBundle("/mock/path")
+	for i := 0; i < 200; i++ {
+		id := fmt.Sprintf("concepts/node-%d", i)
+		bundleObj.Concepts[id] = &bundle.Concept{
+			ID:   id,
+			Path: fmt.Sprintf("concepts/node-%d.md", i),
+			Frontmatter: bundle.Frontmatter{
+				Type:  "ConceptType",
+				Title: fmt.Sprintf("Node %d", i),
+				Desc:  fmt.Sprintf("Node description %d", i),
+			},
+			Body: fmt.Sprintf("Link to [node-%d](../concepts/node-%d.md) and [node-%d](../concepts/node-%d.md)", (i*2)%200, (i*2)%200, (i*3)%200, (i*3)%200),
+		}
+	}
+
+	g := BuildGraph(bundleObj)
+	opts := AssemblyOptions{
+		MaxDepth:      3,
+		MaxCharacters: 16000,
+		MaxTokens:     4000,
+		Direction:     DirectionBidirectional,
+		Format:        "xml",
+		TokenEncoding: EncodingHeuristic,
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, err := AssembleContext(g, "concepts/node-0", opts)
+		if err != nil {
+			b.Fatalf("benchmark failed: %v", err)
+		}
+	}
+}
+
+func TestTokenCounter_ExactBPECounts(t *testing.T) {
+	samples := []struct {
+		name string
+		text string
+	}{
+		{name: "ascii", text: "Hello, world! Open Knowledge Format context assembly."},
+		{name: "yaml", text: "type: Metric\ntitle: Monthly Recurring Revenue\ntags:\n  - finance\n  - kpi\n"},
+		{name: "markdown", text: "# Concept: metrics/mrr\n- **Type:** Metric\n\nSee [Users](../tables/users.md).\n"},
+		{name: "xml", text: "<context>\n<concept id=\"tables/users\">\n  <title>Users</title>\n</concept>\n</context>\n"},
+		{name: "multibyte_utf8", text: "日本語のテスト 🚀 café résumé naïve — Ω≈ç√∫˜µ≤≥÷"},
+	}
+
+	encodings := []struct {
+		name   string
+		tokEnc tokenizer.Encoding
+	}{
+		{name: EncodingO200kBase, tokEnc: tokenizer.O200kBase},
+		{name: EncodingCl100kBase, tokEnc: tokenizer.Cl100kBase},
+	}
+
+	for _, enc := range encodings {
+		counter, err := NewTokenCounter(enc.name)
+		if err != nil {
+			t.Fatalf("NewTokenCounter(%q) failed: %v", enc.name, err)
+		}
+		if counter.Encoding() != enc.name {
+			t.Errorf("counter.Encoding() = %q, want %q", counter.Encoding(), enc.name)
+		}
+		refCodec, err := tokenizer.Get(enc.tokEnc)
+		if err != nil {
+			t.Fatalf("tokenizer.Get(%q) failed: %v", enc.tokEnc, err)
+		}
+		for _, s := range samples {
+			got, err := counter.Count(s.text)
+			if err != nil {
+				t.Fatalf("%s Count(%s) failed: %v", enc.name, s.name, err)
+			}
+			want, err := refCodec.Count(s.text)
+			if err != nil {
+				t.Fatalf("ref %s Count(%s) failed: %v", enc.name, s.name, err)
+			}
+			if got != want {
+				t.Errorf("%s %s: got %d tokens, want %d", enc.name, s.name, got, want)
+			}
+		}
+	}
+
+	// Verify exact well-known OpenAI BPE count for "Hello, world!"
+	o200k, err := NewTokenCounter("")
+	if err != nil {
+		t.Fatalf("NewTokenCounter default failed: %v", err)
+	}
+	if o200k.Encoding() != EncodingO200kBase {
+		t.Errorf("default encoding = %q, want %q", o200k.Encoding(), EncodingO200kBase)
+	}
+	n, err := o200k.Count("Hello, world!")
+	if err != nil || n != 4 {
+		t.Errorf("o200k_base Count('Hello, world!') = (%d, %v), want (4, nil)", n, err)
+	}
+
+	// Verify unknown encoding returns actionable error
+	if _, err := NewTokenCounter("unknown_encoding"); err == nil {
+		t.Errorf("expected error for unknown encoding, got nil")
+	} else if !strings.Contains(err.Error(), "unsupported token encoding") {
+		t.Errorf("unexpected error message for unknown encoding: %v", err)
+	}
+}
+
+func TestTokenCounter_RegistryCachesEncoders(t *testing.T) {
+	const goroutines = 16
+	results := make([]TokenCounter, goroutines)
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			c, err := NewTokenCounter(EncodingO200kBase)
+			if err != nil {
+				t.Errorf("NewTokenCounter failed: %v", err)
+				return
+			}
+			results[idx] = c
+		}(i)
+	}
+	wg.Wait()
+
+	for i := 1; i < goroutines; i++ {
+		if results[i] != results[0] {
+			t.Fatalf("expected cached encoder instance to be reused across goroutines")
+		}
+	}
+}
+
+func TestAssembleContext_BPEExactAndXMLWrapperAccounting(t *testing.T) {
+	b := bundle.NewBundle("/mock/path")
+	b.Concepts["concepts/utf8"] = &bundle.Concept{
+		ID:   "concepts/utf8",
+		Path: "concepts/utf8.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Guide",
+			Title: "国際化ガイド 🌍",
+			Desc:  "Multi-byte UTF-8 and YAML metadata.",
+			Tags:  []string{"i18n", "日本語"},
+		},
+		Body: "Hello world! 日本語テキストと絵文字 🚀✨. See [Next](next.md).",
+	}
+	b.Concepts["concepts/next"] = &bundle.Concept{
+		ID:   "concepts/next",
+		Path: "concepts/next.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Guide",
+			Title: "Next Concept",
+			Desc:  "Second concept in chain.",
+		},
+		Body: "Second concept body with some extra words to consume more tokens.",
+	}
+	g := BuildGraph(b)
+
+	for _, enc := range []string{EncodingO200kBase, EncodingCl100kBase} {
+		counter, err := NewTokenCounter(enc)
+		if err != nil {
+			t.Fatalf("NewTokenCounter(%q) failed: %v", enc, err)
+		}
+
+		for _, format := range []string{"xml", "markdown"} {
+			res, err := AssembleContext(g, "concepts/utf8", AssemblyOptions{
+				MaxDepth:      2,
+				Direction:     DirectionOutbound,
+				Format:        format,
+				TokenEncoding: enc,
+			})
+			if err != nil {
+				t.Fatalf("AssembleContext(%s, %s) failed: %v", enc, format, err)
+			}
+			if res.Encoding != enc {
+				t.Errorf("res.Encoding = %q, want %q", res.Encoding, enc)
+			}
+
+			exactFull, err := counter.Count(res.Context)
+			if err != nil {
+				t.Fatalf("counter.Count(full) failed: %v", err)
+			}
+			if res.TotalTokens != exactFull {
+				t.Errorf("%s/%s: TotalTokens = %d, want exact Count(res.Context) = %d", enc, format, res.TotalTokens, exactFull)
+			}
+
+			if format == "xml" {
+				nodeSum := 0
+				for _, n := range res.Nodes {
+					nodeSum += n.Tokens
+				}
+				if res.TotalTokens <= nodeSum {
+					t.Errorf("%s/xml: expected TotalTokens (%d) to exceed sum of node tokens (%d) due to XML wrapper", enc, res.TotalTokens, nodeSum)
+				}
+			}
+		}
+
+		// Verify strict MaxTokens enforcement including XML wrapper overhead
+		firstOnly, err := AssembleContext(g, "concepts/utf8", AssemblyOptions{
+			MaxDepth:      0,
+			Format:        "xml",
+			TokenEncoding: enc,
+		})
+		if err != nil {
+			t.Fatalf("AssembleContext depth 0 failed: %v", err)
+		}
+
+		// Budget exactly equal to first concept + XML wrapper should include only first concept and never exceed MaxTokens
+		exactBudgetRes, err := AssembleContext(g, "concepts/utf8", AssemblyOptions{
+			MaxDepth:      2,
+			MaxTokens:     firstOnly.TotalTokens,
+			Direction:     DirectionOutbound,
+			Format:        "xml",
+			TokenEncoding: enc,
+		})
+		if err != nil {
+			t.Fatalf("AssembleContext exact budget failed: %v", err)
+		}
+		if len(exactBudgetRes.Nodes) != 1 || exactBudgetRes.Nodes[0].ID != "concepts/utf8" {
+			t.Errorf("%s: expected 1 node with exact budget %d, got %v", enc, firstOnly.TotalTokens, exactBudgetRes.Nodes)
+		}
+		if exactBudgetRes.TotalTokens > firstOnly.TotalTokens {
+			t.Errorf("%s: TotalTokens (%d) exceeded MaxTokens (%d)", enc, exactBudgetRes.TotalTokens, firstOnly.TotalTokens)
+		}
+
+		// Budget 1 token less than first concept + XML wrapper should include 0 nodes and still <= MaxTokens
+		tightBudget := firstOnly.TotalTokens - 1
+		tightRes, err := AssembleContext(g, "concepts/utf8", AssemblyOptions{
+			MaxDepth:      2,
+			MaxTokens:     tightBudget,
+			Direction:     DirectionOutbound,
+			Format:        "xml",
+			TokenEncoding: enc,
+		})
+		if err != nil {
+			t.Fatalf("AssembleContext tight budget failed: %v", err)
+		}
+		if len(tightRes.Nodes) != 0 {
+			t.Errorf("%s: expected 0 nodes with budget %d, got %d", enc, tightBudget, len(tightRes.Nodes))
+		}
+		if tightRes.TotalTokens > tightBudget {
+			t.Errorf("%s: TotalTokens (%d) exceeded tight MaxTokens (%d)", enc, tightRes.TotalTokens, tightBudget)
+		}
+
+		// Budget smaller than XML wrapper itself (e.g., MaxTokens = 1) must still never exceed MaxTokens
+		tinyRes, err := AssembleContext(g, "concepts/utf8", AssemblyOptions{
+			MaxDepth:      2,
+			MaxTokens:     1,
+			Direction:     DirectionOutbound,
+			Format:        "xml",
+			TokenEncoding: enc,
+		})
+		if err != nil {
+			t.Fatalf("AssembleContext tiny budget failed: %v", err)
+		}
+		if tinyRes.TotalTokens > 1 {
+			t.Errorf("%s: TotalTokens (%d) exceeded MaxTokens=1", enc, tinyRes.TotalTokens)
+		}
+		if tinyRes.Context != "" {
+			t.Errorf("%s: expected empty context when wrapper exceeds MaxTokens=1, got %q", enc, tinyRes.Context)
+		}
+	}
+}
+
+type customTestCounter struct {
+	name      string
+	perCall   int
+	failAfter int
+	calls     int
+}
+
+func (c *customTestCounter) Count(text string) (int, error) {
+	c.calls++
+	if c.failAfter > 0 && c.calls >= c.failAfter {
+		return 0, errors.New("synthetic tokenizer failure")
+	}
+	if c.perCall > 0 {
+		return c.perCall, nil
+	}
+	return len(strings.Fields(text)), nil
+}
+
+func (c *customTestCounter) Encoding() string {
+	return c.name
+}
+
+func TestAssembleContext_CustomCounterAndHeuristicTraversalOrder(t *testing.T) {
+	b := bundle.NewBundle("/mock/path")
+	b.Concepts["concepts/a"] = &bundle.Concept{
+		ID:   "concepts/a",
+		Path: "concepts/a.md",
+		Body: "Links to [B](b.md) and [C](c.md).",
+	}
+	b.Concepts["concepts/b"] = &bundle.Concept{
+		ID:   "concepts/b",
+		Path: "concepts/b.md",
+		Body: "Concept B body.",
+	}
+	b.Concepts["concepts/c"] = &bundle.Concept{
+		ID:   "concepts/c",
+		Path: "concepts/c.md",
+		Body: "Concept C body.",
+	}
+	g := BuildGraph(b)
+
+	// Default BPE traversal order
+	bpeRes, err := AssembleContext(g, "concepts/a", AssemblyOptions{
+		MaxDepth:  2,
+		Direction: DirectionOutbound,
+		Format:    "markdown",
+	})
+	if err != nil {
+		t.Fatalf("BPE AssembleContext failed: %v", err)
+	}
+
+	// Heuristic by name
+	heurRes, err := AssembleContext(g, "concepts/a", AssemblyOptions{
+		MaxDepth:      2,
+		Direction:     DirectionOutbound,
+		Format:        "markdown",
+		TokenEncoding: EncodingHeuristic,
+	})
+	if err != nil {
+		t.Fatalf("Heuristic AssembleContext failed: %v", err)
+	}
+	if heurRes.Encoding != EncodingHeuristic {
+		t.Errorf("heurRes.Encoding = %q, want %q", heurRes.Encoding, EncodingHeuristic)
+	}
+	if len(heurRes.Nodes) != len(bpeRes.Nodes) {
+		t.Fatalf("heuristic node count %d != BPE node count %d", len(heurRes.Nodes), len(bpeRes.Nodes))
+	}
+	for i := range bpeRes.Nodes {
+		if heurRes.Nodes[i].ID != bpeRes.Nodes[i].ID {
+			t.Errorf("traversal order mismatch at %d: heuristic=%q, bpe=%q", i, heurRes.Nodes[i].ID, bpeRes.Nodes[i].ID)
+		}
+		wantHeurToks := heurRes.Nodes[i].Characters / 4
+		if heurRes.Nodes[i].Tokens != wantHeurToks {
+			t.Errorf("heuristic node %s tokens = %d, want %d", heurRes.Nodes[i].ID, heurRes.Nodes[i].Tokens, wantHeurToks)
+		}
+	}
+
+	// Custom injected TokenCounter overrides TokenEncoding
+	custom := &customTestCounter{name: "custom-gemini-stub", perCall: 10}
+	customRes, err := AssembleContext(g, "concepts/a", AssemblyOptions{
+		MaxDepth:      2,
+		MaxTokens:     25, // fits 2 nodes (20 tokens), stops before 3rd (30 > 25)
+		Direction:     DirectionOutbound,
+		Format:        "markdown",
+		TokenEncoding: "invalid-ignored-when-counter-injected",
+		TokenCounter:  custom,
+	})
+	if err != nil {
+		t.Fatalf("Custom TokenCounter AssembleContext failed: %v", err)
+	}
+	if customRes.Encoding != "custom-gemini-stub" {
+		t.Errorf("customRes.Encoding = %q, want %q", customRes.Encoding, "custom-gemini-stub")
+	}
+	if len(customRes.Nodes) != 2 || customRes.TotalTokens != 20 {
+		t.Errorf("expected 2 nodes and 20 tokens, got %d nodes and %d tokens", len(customRes.Nodes), customRes.TotalTokens)
+	}
+	if customRes.Nodes[0].ID != bpeRes.Nodes[0].ID || customRes.Nodes[1].ID != bpeRes.Nodes[1].ID {
+		t.Errorf("custom counter altered BFS order: got %v", customRes.Nodes)
+	}
+
+	// Error propagation from custom TokenCounter
+	failing := &customTestCounter{name: "failing", failAfter: 1}
+	if _, err := AssembleContext(g, "concepts/a", AssemblyOptions{
+		Format:       "markdown",
+		TokenCounter: failing,
+	}); err == nil || !strings.Contains(err.Error(), "synthetic tokenizer failure") {
+		t.Errorf("expected synthetic tokenizer failure, got %v", err)
 	}
 }

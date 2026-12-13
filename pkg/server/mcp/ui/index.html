@@ -202,10 +202,27 @@
         </div>
 
         <div class="form-row">
-          <label for="asm-max-chars">Max Characters (1–200,000) · Derived Max Tokens: <strong id="asm-max-tokens-val">4000</strong></label>
+          <label for="asm-max-tokens">Max Tokens (1–50,000)</label>
+          <div class="inline-pair">
+            <input id="asm-max-tokens-range" type="range" min="100" max="50000" step="100" value="4000">
+            <input id="asm-max-tokens" type="number" min="1" max="50000" value="4000">
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label>Token Encoding</label>
+          <div class="segmented" id="asm-encoding-group" role="group" aria-label="Tokenizer encoding">
+            <button type="button" class="seg-btn active" data-enc="o200k_base">o200k_base</button>
+            <button type="button" class="seg-btn" data-enc="cl100k_base">cl100k_base</button>
+            <button type="button" class="seg-btn" data-enc="heuristic">heuristic</button>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <label for="asm-max-chars">Max Characters (optional, 1–200,000)</label>
           <div class="inline-pair">
             <input id="asm-max-chars-range" type="range" min="500" max="200000" step="500" value="16000">
-            <input id="asm-max-chars" type="number" min="1" max="200000" value="16000">
+            <input id="asm-max-chars" type="number" min="1" max="200000" placeholder="Unlimited">
           </div>
         </div>
 
@@ -227,7 +244,7 @@
         <div class="budget-meters">
           <div class="meter-row">
             <div class="meter-label">
-              <span>Tokens</span>
+              <span>Tokens (<code id="asm-encoding-label">o200k_base</code>)</span>
               <span id="asm-tokens-summary">0 / 4000</span>
             </div>
             <div class="meter-track"><div class="meter-fill" id="asm-tokens-bar"></div></div>
@@ -235,7 +252,7 @@
           <div class="meter-row">
             <div class="meter-label">
               <span>Characters</span>
-              <span id="asm-chars-summary">0 / 16000</span>
+              <span id="asm-chars-summary">0 chars</span>
             </div>
             <div class="meter-track"><div class="meter-fill" id="asm-chars-bar"></div></div>
           </div>

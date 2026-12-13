@@ -811,29 +811,31 @@ func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest,
 	rawContent := formatRawConcept(c)
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: rawContent,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: rawContent,
 			},
-		}, GetConceptResult{
-			ID:            c.ID,
-			Path:          c.Path,
-			Frontmatter:   c.Frontmatter,
-			Body:          c.Body,
-			TrustTier:     c.TrustTier(),
-			ResolvedQuery: c.ResolvedQuery(snap.bundle.Path),
-			Citations:     c.Citations,
-		}, nil
+		},
+	}, GetConceptResult{
+		ID:            c.ID,
+		Path:          c.Path,
+		Frontmatter:   c.Frontmatter,
+		Body:          c.Body,
+		TrustTier:     c.TrustTier(),
+		ResolvedQuery: c.ResolvedQuery(snap.bundle.Path),
+		Citations:     c.Citations,
+	}, nil
 }
 
 // AssembleContextArgs represents the parameters configuring relationship graph context building.
 type AssembleContextArgs struct {
-	ID        string  `json:"id" jsonschema:"the unique starting ID of the concept"`
-	Depth     *int    `json:"depth,omitempty" jsonschema:"optional maximum depth of links to traverse (default 2)"`
-	Direction *string `json:"direction,omitempty" jsonschema:"optional direction of links to follow: outbound, inbound, bidirectional (default bidirectional)"`
-	MaxChars  *int    `json:"max_chars,omitempty" jsonschema:"optional maximum character budget (default 16000)"`
-	Format    *string `json:"format,omitempty" jsonschema:"optional format of assembled context: xml or markdown (default xml)"`
+	ID            string  `json:"id" jsonschema:"the unique starting ID of the concept"`
+	Depth         *int    `json:"depth,omitempty" jsonschema:"optional maximum depth of links to traverse (default 2)"`
+	Direction     *string `json:"direction,omitempty" jsonschema:"optional direction of links to follow: outbound, inbound, bidirectional (default bidirectional)"`
+	MaxTokens     *int    `json:"max_tokens,omitempty" jsonschema:"optional maximum token budget (default 4000, max 50000)"`
+	TokenEncoding *string `json:"token_encoding,omitempty" jsonschema:"optional tokenizer encoding: o200k_base, cl100k_base, or heuristic (default o200k_base)"`
+	MaxChars      *int    `json:"max_chars,omitempty" jsonschema:"optional maximum character budget (default 16000, max 200000)"`
+	Format        *string `json:"format,omitempty" jsonschema:"optional format of assembled context: xml or markdown (default xml)"`
 }
 
 // AssembleContextResult contains the output text of the assembled context.
@@ -841,12 +843,14 @@ type AssembleContextResult struct {
 	Context         string              `json:"context"`
 	TotalTokens     int                 `json:"totalTokens"`
 	TotalCharacters int                 `json:"totalCharacters"`
+	Encoding        string              `json:"encoding"`
 	Nodes           []assembly.NodeStat `json:"nodes"`
 }
 
 const (
-	maxServerDepth = 10
-	maxServerChars = 200000
+	maxServerDepth  = 10
+	maxServerChars  = 200000
+	maxServerTokens = 50000
 )
 
 // handleAssembleContext builds a pruned, cohesive context subset starting from a concept ID.
@@ -867,7 +871,21 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 	if args.Direction != nil {
 		opts.Direction = assembly.Direction(*args.Direction)
 	}
-	if args.MaxChars != nil {
+	if args.TokenEncoding != nil && *args.TokenEncoding != "" {
+		opts.TokenEncoding = *args.TokenEncoding
+	}
+
+	switch {
+	case args.MaxTokens != nil && args.MaxChars == nil:
+		mt := *args.MaxTokens
+		if mt < 1 {
+			mt = 1
+		} else if mt > maxServerTokens {
+			mt = maxServerTokens
+		}
+		opts.MaxTokens = mt
+		opts.MaxCharacters = 0
+	case args.MaxChars != nil && args.MaxTokens == nil:
 		mc := *args.MaxChars
 		if mc < 1 {
 			mc = 1
@@ -875,7 +893,22 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 			mc = maxServerChars
 		}
 		opts.MaxCharacters = mc
-		opts.MaxTokens = mc / 4
+		opts.MaxTokens = 0
+	case args.MaxTokens != nil && args.MaxChars != nil:
+		mt := *args.MaxTokens
+		if mt < 1 {
+			mt = 1
+		} else if mt > maxServerTokens {
+			mt = maxServerTokens
+		}
+		mc := *args.MaxChars
+		if mc < 1 {
+			mc = 1
+		} else if mc > maxServerChars {
+			mc = maxServerChars
+		}
+		opts.MaxTokens = mt
+		opts.MaxCharacters = mc
 	}
 	if args.Format != nil {
 		opts.Format = *args.Format
@@ -892,17 +925,18 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 	}
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: res.Context,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: res.Context,
 			},
-		}, AssembleContextResult{
-			Context:         res.Context,
-			TotalTokens:     res.TotalTokens,
-			TotalCharacters: res.TotalCharacters,
-			Nodes:           nodes,
-		}, nil
+		},
+	}, AssembleContextResult{
+		Context:         res.Context,
+		TotalTokens:     res.TotalTokens,
+		TotalCharacters: res.TotalCharacters,
+		Encoding:        res.Encoding,
+		Nodes:           nodes,
+	}, nil
 }
 
 // ExportAgentSkillArgs defines parameters for exporting an agent skill.
@@ -991,7 +1025,6 @@ type AskKnowledgeBaseResult struct {
 // handleAskKnowledgeBase performs grounded Q&A over the OKF knowledge graph.
 func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRequest, args AskKnowledgeBaseArgs) (*sdk.CallToolResult, AskKnowledgeBaseResult, error) {
 	s.mu.RLock()
-	b := s.bundle
 	askFn := s.askBundle
 	s.mu.RUnlock()
 	if askFn == nil {
@@ -1020,7 +1053,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		Graph:       snap.graph,
 	}
 
-	res, err := ai.AskBundle(ctx, snap.bundle, args.Query, opts)
+	res, err := askFn(ctx, snap.bundle, args.Query, opts)
 	if err != nil {
 		return nil, AskKnowledgeBaseResult{}, err
 	}
@@ -1035,17 +1068,17 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 	}
 
 	return &sdk.CallToolResult{
-			Content: []sdk.Content{
-				&sdk.TextContent{
-					Text: res.Answer,
-				},
+		Content: []sdk.Content{
+			&sdk.TextContent{
+				Text: res.Answer,
 			},
-		}, AskKnowledgeBaseResult{
-			Query:              res.Query,
-			Answer:             res.Answer,
-			SeedConcept:        res.SeedConcept,
-			ReferencedConcepts: refConcepts,
-			Attestations:       attestations,
-			Offline:            res.Offline,
-		}, nil
+		},
+	}, AskKnowledgeBaseResult{
+		Query:              res.Query,
+		Answer:             res.Answer,
+		SeedConcept:        res.SeedConcept,
+		ReferencedConcepts: refConcepts,
+		Attestations:       attestations,
+		Offline:            res.Offline,
+	}, nil
 }

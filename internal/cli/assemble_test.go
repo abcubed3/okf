@@ -1,9 +1,50 @@
 package cli
 
 import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func createTestAssembleBundle(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	conceptA := `---
+type: Concept
+title: Concept Alpha
+description: First test concept
+---
+This is Concept Alpha linking to [Beta](beta.md).
+`
+	conceptB := `---
+type: Concept
+title: Concept Beta
+description: Second test concept
+---
+This is Concept Beta with additional descriptive text for token budgeting verification.
+`
+	if err := os.WriteFile(filepath.Join(dir, "alpha.md"), []byte(conceptA), 0644); err != nil {
+		t.Fatalf("write alpha.md: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "beta.md"), []byte(conceptB), 0644); err != nil {
+		t.Fatalf("write beta.md: %v", err)
+	}
+	return dir
+}
+
+func withCapturedAssembleIO(t *testing.T) (*bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	origOut, origErr := assembleStdout, assembleStderr
+	assembleStdout, assembleStderr = &stdout, &stderr
+	t.Cleanup(func() {
+		assembleStdout, assembleStderr = origOut, origErr
+	})
+	return &stdout, &stderr
+}
 
 func TestRunAssemble_MissingID(t *testing.T) {
 	err := RunAssemble([]string{})
@@ -22,5 +63,184 @@ func TestRunAssemble_InvalidDirection(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "invalid direction") {
 		t.Errorf("Expected invalid direction error, got %v", err)
+	}
+}
+
+func TestRunAssemble_UnknownTokenEncoding(t *testing.T) {
+	err := RunAssemble([]string{"--token-encoding=bogus_enc", "alpha"})
+	if err == nil {
+		t.Fatalf("Expected error for unknown token encoding, got nil")
+	}
+	if !strings.Contains(err.Error(), "unsupported token encoding") {
+		t.Errorf("Expected unsupported token encoding error, got %v", err)
+	}
+}
+
+func TestRunAssemble_MaxTokensEncodingAndMonitor(t *testing.T) {
+	bundleDir := createTestAssembleBundle(t)
+	stdout, stderr := withCapturedAssembleIO(t)
+
+	err := RunAssemble([]string{
+		"--bundle", bundleDir,
+		"--max-tokens", "4000",
+		"--token-encoding", "cl100k_base",
+		"--monitor",
+		"alpha",
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `id="alpha"`) || !strings.Contains(stdout.String(), `id="beta"`) {
+		t.Errorf("expected stdout to contain alpha and beta concepts, got:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "Encoding: cl100k_base, Max: 4000") {
+		t.Errorf("expected monitor stderr to show encoding and max tokens, got:\n%s", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "alpha") || !strings.Contains(stderr.String(), "Total") {
+		t.Errorf("expected monitor stderr to show per-node bars and Total, got:\n%s", stderr.String())
+	}
+}
+
+func TestRunAssemble_OutputFileSuppressesStdout(t *testing.T) {
+	bundleDir := createTestAssembleBundle(t)
+	outFile := filepath.Join(t.TempDir(), "context.xml")
+	stdout, stderr := withCapturedAssembleIO(t)
+
+	err := RunAssemble([]string{
+		"--bundle", bundleDir,
+		"--max-tokens", "4000",
+		"-o", outFile,
+		"--monitor",
+		"alpha",
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble -o failed: %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("expected empty stdout when -o file is specified, got:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "Encoding: o200k_base") {
+		t.Errorf("expected monitor output on stderr, got:\n%s", stderr.String())
+	}
+	data, err := os.ReadFile(outFile)
+	if err != nil {
+		t.Fatalf("failed to read output file: %v", err)
+	}
+	if !strings.Contains(string(data), "<context>") || !strings.Contains(string(data), `id="alpha"`) {
+		t.Errorf("unexpected output file content:\n%s", string(data))
+	}
+
+	// Explicit -o - writes to stdout
+	stdout.Reset()
+	stderr.Reset()
+	err = RunAssemble([]string{
+		"--bundle", bundleDir,
+		"--output", "-",
+		"alpha",
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble --output - failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `id="alpha"`) {
+		t.Errorf("expected stdout when --output - is passed, got:\n%s", stdout.String())
+	}
+}
+
+func TestRunAssemble_CopySuccessAndMissingToolError(t *testing.T) {
+	bundleDir := createTestAssembleBundle(t)
+	origGOOS := clipboardGOOS
+	origGetenv := clipboardGetenv
+	origLookPath := clipboardLookPath
+	origRun := clipboardRun
+	t.Cleanup(func() {
+		clipboardGOOS = origGOOS
+		clipboardGetenv = origGetenv
+		clipboardLookPath = origLookPath
+		clipboardRun = origRun
+	})
+
+	// Missing clipboard tools on Linux, macOS, Windows
+	for _, tc := range []struct {
+		goos string
+		want string
+	}{
+		{goos: "linux", want: "xclip"},
+		{goos: "darwin", want: "pbcopy"},
+		{goos: "windows", want: "clip.exe"},
+	} {
+		clipboardGOOS = func() string { return tc.goos }
+		clipboardGetenv = func(string) string { return "" }
+		clipboardLookPath = func(string) (string, error) { return "", errors.New("not found") }
+
+		_, _ = withCapturedAssembleIO(t)
+		err := RunAssemble([]string{
+			"--bundle", bundleDir,
+			"--copy",
+			"alpha",
+		})
+		if err == nil {
+			t.Fatalf("%s: expected error when clipboard tool is missing, got nil", tc.goos)
+		}
+		if !strings.Contains(err.Error(), "clipboard copy unavailable") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: expected actionable clipboard error mentioning %q, got: %v", tc.goos, tc.want, err)
+		}
+	}
+
+	// Successful copy via mocked pbcopy on darwin
+	var copiedCmd string
+	var copiedText string
+	clipboardGOOS = func() string { return "darwin" }
+	clipboardLookPath = func(name string) (string, error) {
+		if name == "pbcopy" {
+			return "/usr/bin/pbcopy", nil
+		}
+		return "", errors.New("not found")
+	}
+	clipboardRun = func(name string, args []string, input string) error {
+		copiedCmd = name
+		copiedText = input
+		return nil
+	}
+
+	stdout, _ := withCapturedAssembleIO(t)
+	err := RunAssemble([]string{
+		"--bundle", bundleDir,
+		"--token-encoding", "heuristic",
+		"--copy",
+		"alpha",
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble --copy failed: %v", err)
+	}
+	if copiedCmd != "pbcopy" {
+		t.Errorf("expected pbcopy to be invoked, got %q", copiedCmd)
+	}
+	if !strings.Contains(copiedText, `id="alpha"`) {
+		t.Errorf("expected copied clipboard text to contain assembled concept, got:\n%s", copiedText)
+	}
+	if !strings.Contains(stdout.String(), `id="alpha"`) {
+		t.Errorf("expected stdout output when -o is not set")
+	}
+}
+
+func TestRunAssemble_MaxCharsBackwardCompatAndDecoupling(t *testing.T) {
+	bundleDir := createTestAssembleBundle(t)
+	stdout, stderr := withCapturedAssembleIO(t)
+
+	// Using --max-chars only should work without error and report unlimited token cap in monitor
+	err := RunAssemble([]string{
+		"--bundle", bundleDir,
+		"--max-chars", "16000",
+		"--monitor",
+		"alpha",
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble --max-chars failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `id="alpha"`) {
+		t.Errorf("expected alpha in output")
+	}
+	if !strings.Contains(stderr.String(), "Max: unlimited") {
+		t.Errorf("expected decoupled unlimited token cap when only --max-chars is set, got:\n%s", stderr.String())
 	}
 }
