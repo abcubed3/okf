@@ -4,8 +4,11 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/abcubed3/okf/pkg/config"
 	"github.com/abcubed3/okf/pkg/parser"
@@ -19,7 +22,9 @@ func RunServer(args []string) error {
 	fs := flag.NewFlagSet("server", flag.ContinueOnError)
 	bundlePath := fs.String("bundle", ".", "Path to the OKF knowledge bundle directory (or <org>/<bundle> with --remote)")
 	transport := fs.String("transport", "stdio", "Transport mode: 'stdio' or 'http'")
+	bind := fs.String("bind", "127.0.0.1", "Host or IP address to bind the HTTP transport server")
 	port := fs.Int("port", 8080, "Port for HTTP transport server")
+	token := fs.String("token", "", "Bearer token for HTTP transport authentication (overrides OKF_MCP_TOKEN; prefer OKF_MCP_TOKEN to avoid exposing secrets in process lists)")
 	remote := fs.Bool("remote", false, "Proxy requests to the hosted MCP server on the OKF Hub")
 	host := fs.String("host", "", "OKF Hub host URL (overrides OKF_HUB_HOST and ~/.okf/config.json)")
 	apiKey := fs.String("api-key", "", "OKF Hub API Key (overrides OKF_HUB_API_KEY and ~/.okf/config.json)")
@@ -71,8 +76,13 @@ func RunServer(args []string) error {
 	ctx := context.Background()
 
 	if *transport == "http" {
-		addr := fmt.Sprintf(":%d", *port)
-		fmt.Fprintf(os.Stderr, "Starting OKF MCP Server over HTTP at http://localhost%s...\n", addr)
+		resolvedToken := resolveMCPToken(*token)
+		addr := net.JoinHostPort(*bind, strconv.Itoa(*port))
+		if _, err := mcp.ValidateHTTPBind(addr, resolvedToken); err != nil {
+			return err
+		}
+		srv.Token = resolvedToken
+		fmt.Fprintf(os.Stderr, "Starting OKF MCP Server over HTTP at http://%s...\n", addr)
 		if err := srv.StartHTTP(addr); err != nil {
 			return fmt.Errorf("server failed: %w", err)
 		}
@@ -83,6 +93,13 @@ func RunServer(args []string) error {
 		}
 	}
 	return nil
+}
+
+func resolveMCPToken(flagToken string) string {
+	if t := strings.TrimSpace(flagToken); t != "" {
+		return t
+	}
+	return strings.TrimSpace(os.Getenv("OKF_MCP_TOKEN"))
 }
 
 // RunLsp starts the Language Server Protocol process.

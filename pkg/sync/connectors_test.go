@@ -2,6 +2,8 @@ package sync
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,6 +20,10 @@ import (
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/ctreminiom/go-atlassian/v2/pkg/infra/models"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 )
 
 type syncRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -904,6 +911,391 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 		}
 		if elapsed >= 3*time.Second {
 			t.Errorf("expected 500-item idle Jira pull at 5.0 req/s to complete in <3s, took %v", elapsed)
+		}
+	})
+}
+
+// initBareGitRepoWithMain creates a local bare git repository with an initial commit on branch "main".
+func initBareGitRepoWithMain(t *testing.T) string {
+	t.Helper()
+
+	bareDir := filepath.Join(t.TempDir(), "remote.git")
+	bareRepo, err := git.PlainInit(bareDir, true)
+	if err != nil {
+		t.Fatalf("failed to init bare repo: %v", err)
+	}
+	if err := bareRepo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, plumbing.NewBranchReferenceName("main"))); err != nil {
+		t.Fatalf("failed to set bare repo HEAD to main: %v", err)
+	}
+
+	seedDir := filepath.Join(t.TempDir(), "seed")
+	seedRepo, err := git.PlainInit(seedDir, false)
+	if err != nil {
+		t.Fatalf("failed to init seed repo: %v", err)
+	}
+	if _, err := seedRepo.CreateRemote(&config.RemoteConfig{
+		Name: "origin",
+		URLs: []string{bareDir},
+	}); err != nil {
+		t.Fatalf("failed to add origin remote: %v", err)
+	}
+
+	readmePath := filepath.Join(seedDir, "README.md")
+	if err := os.WriteFile(readmePath, []byte("# Test Repo\n"), 0644); err != nil {
+		t.Fatalf("failed to write seed README: %v", err)
+	}
+	w, err := seedRepo.Worktree()
+	if err != nil {
+		t.Fatalf("failed to get seed worktree: %v", err)
+	}
+	if _, err := w.Add("README.md"); err != nil {
+		t.Fatalf("failed to stage README: %v", err)
+	}
+	commitHash, err := w.Commit("initial commit", &git.CommitOptions{
+		Author: &object.Signature{
+			Name:  "Test",
+			Email: "test@example.com",
+			When:  time.Now(),
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to commit seed: %v", err)
+	}
+
+	mainRef := plumbing.NewHashReference(plumbing.NewBranchReferenceName("main"), commitHash)
+	if err := seedRepo.Storer.SetReference(mainRef); err != nil {
+		t.Fatalf("failed to create main ref: %v", err)
+	}
+	if err := seedRepo.Push(&git.PushOptions{
+		RemoteName: "origin",
+		RefSpecs:   []config.RefSpec{"refs/heads/main:refs/heads/main"},
+	}); err != nil {
+		t.Fatalf("failed to push main to bare repo: %v", err)
+	}
+
+	return bareDir
+}
+
+func TestGitConnectorIsolatedTempDir(t *testing.T) {
+	bareRepo := initBareGitRepoWithMain(t)
+	isolatedTmp := t.TempDir()
+	t.Setenv("TMPDIR", isolatedTmp)
+
+	// Pre-create the legacy deterministic temp directory with a marker file.
+	h := sha256.Sum256([]byte(bareRepo))
+	predictableDir := filepath.Join(isolatedTmp, "okf-sync-git-"+hex.EncodeToString(h[:])[:12])
+	if err := os.MkdirAll(predictableDir, 0755); err != nil {
+		t.Fatalf("failed to create predictable dir: %v", err)
+	}
+	markerPath := filepath.Join(predictableDir, "marker.txt")
+	if err := os.WriteFile(markerPath, []byte("preexisting-marker"), 0644); err != nil {
+		t.Fatalf("failed to write marker: %v", err)
+	}
+
+	gc := NewGitConnector(NewStateManager(t.TempDir()))
+	cfg := &Config{}
+	cfg.Connectors.Git = &GitConfig{
+		Repo:   bareRepo,
+		Branch: "main",
+	}
+
+	if err := gc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+	cloneDir := gc.clonePath
+	if cloneDir == "" || cloneDir == predictableDir {
+		t.Fatalf("expected isolated temp dir different from %q, got %q", predictableDir, cloneDir)
+	}
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(cloneDir)
+		if err != nil {
+			t.Fatalf("failed to stat clone dir: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0700 {
+			t.Errorf("expected clone dir permissions 0700, got %o", perm)
+		}
+	}
+
+	// Legacy deterministic dir and its marker file must be untouched.
+	gotMarker, err := os.ReadFile(markerPath)
+	if err != nil || string(gotMarker) != "preexisting-marker" {
+		t.Fatalf("expected marker.txt to remain intact, got %q (err=%v)", string(gotMarker), err)
+	}
+
+	// Close must clean up the temporary clone directory without touching predictableDir.
+	if err := gc.Close(); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
+	if _, err := os.Stat(cloneDir); !os.IsNotExist(err) {
+		t.Errorf("expected clone dir %q to be removed on Close, stat err=%v", cloneDir, err)
+	}
+	if _, err := os.Stat(markerPath); err != nil {
+		t.Errorf("expected marker.txt to still exist after Close, err=%v", err)
+	}
+}
+
+func TestGitConnectorValidPushAndPull(t *testing.T) {
+	for _, subpath := range []string{"", "concepts", "docs/concepts"} {
+		t.Run("subpath="+subpath, func(t *testing.T) {
+			bareRepo := initBareGitRepoWithMain(t)
+			cfg := &Config{}
+			cfg.Connectors.Git = &GitConfig{
+				Repo:   bareRepo,
+				Branch: "main",
+				Path:   subpath,
+			}
+
+			pusher := NewGitConnector(NewStateManager(t.TempDir()))
+			if err := pusher.Initialize(context.Background(), cfg); err != nil {
+				t.Fatalf("pusher Initialize failed: %v", err)
+			}
+			defer func() { _ = pusher.Close() }()
+
+			concept := &bundle.Concept{
+				ID:   "tables/users",
+				Path: "tables/users.md",
+				Frontmatter: bundle.Frontmatter{
+					Type:  "Table",
+					Title: "Users",
+				},
+				Body: "Stores user records.\n",
+			}
+			if err := pusher.Push(context.Background(), []*bundle.Concept{concept}); err != nil {
+				t.Fatalf("Push failed: %v", err)
+			}
+
+			puller := NewGitConnector(NewStateManager(t.TempDir()))
+			if err := puller.Initialize(context.Background(), cfg); err != nil {
+				t.Fatalf("puller Initialize failed: %v", err)
+			}
+			defer func() { _ = puller.Close() }()
+
+			pulled, err := puller.Pull(context.Background())
+			if err != nil {
+				t.Fatalf("Pull failed: %v", err)
+			}
+			if len(pulled) != 1 {
+				t.Fatalf("expected 1 pulled concept, got %d", len(pulled))
+			}
+			if pulled[0].Frontmatter.Title != "Users" || !strings.Contains(pulled[0].Body, "Stores user records.") {
+				t.Errorf("unexpected pulled concept: %+v", pulled[0])
+			}
+		})
+	}
+}
+
+func TestGitConnectorPathTraversalRejected(t *testing.T) {
+	bareRepo := initBareGitRepoWithMain(t)
+	isolatedTmp := t.TempDir()
+	t.Setenv("TMPDIR", isolatedTmp)
+
+	badSubpaths := []string{
+		"../okf-escaped-canary",
+		"docs/../../escape",
+		"/tmp/okf-abs-escape",
+		".",
+		"./",
+		".git",
+		".git/hooks",
+		"docs/../.git",
+	}
+
+	for _, bad := range badSubpaths {
+		t.Run("Initialize_bad_subpath="+bad, func(t *testing.T) {
+			gc := NewGitConnector(NewStateManager(t.TempDir()))
+			cfg := &Config{}
+			cfg.Connectors.Git = &GitConfig{
+				Repo:   bareRepo,
+				Branch: "main",
+				Path:   bad,
+			}
+			if err := gc.Initialize(context.Background(), cfg); err == nil {
+				_ = gc.Close()
+				t.Fatalf("expected Initialize to reject subpath %q", bad)
+			}
+		})
+	}
+
+	// Initialize validly, then test Push and Pull with mutated unsafe subpaths and unsafe concept paths.
+	gc := NewGitConnector(NewStateManager(t.TempDir()))
+	cfg := &Config{}
+	cfg.Connectors.Git = &GitConfig{
+		Repo:   bareRepo,
+		Branch: "main",
+		Path:   "concepts",
+	}
+	if err := gc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+	defer func() { _ = gc.Close() }()
+
+	gitConfigBefore, err := os.ReadFile(filepath.Join(gc.clonePath, ".git", "config"))
+	if err != nil {
+		t.Fatalf("failed to read .git/config: %v", err)
+	}
+
+	for _, bad := range badSubpaths {
+		t.Run("Push_and_Pull_mutated_subpath="+bad, func(t *testing.T) {
+			gc.config.Path = bad
+			defer func() { gc.config.Path = "concepts" }()
+
+			c := &bundle.Concept{
+				ID:          "canary",
+				Path:        "canary.md",
+				Frontmatter: bundle.Frontmatter{Type: "Table", Title: "Canary"},
+				Body:        "escaped",
+			}
+			if err := gc.Push(context.Background(), []*bundle.Concept{c}); err == nil {
+				t.Errorf("expected Push to reject subpath %q", bad)
+			}
+			if _, err := gc.Pull(context.Background()); err == nil {
+				t.Errorf("expected Pull to reject subpath %q", bad)
+			}
+		})
+	}
+
+	badConceptPaths := []string{
+		"",
+		"   ",
+		".",
+		"./",
+		"../escape.md",
+		"../../okf-escaped-canary/canary.md",
+		"/tmp/okf-abs-canary.md",
+		".git/config",
+		"sub/../../.git/config",
+	}
+	for _, bad := range badConceptPaths {
+		t.Run("Push_bad_concept_path="+bad, func(t *testing.T) {
+			c := &bundle.Concept{
+				ID:          "bad",
+				Path:        bad,
+				Frontmatter: bundle.Frontmatter{Type: "Table", Title: "Bad"},
+				Body:        "malicious",
+			}
+			if err := gc.Push(context.Background(), []*bundle.Concept{c}); err == nil {
+				t.Errorf("expected Push to reject concept path %q", bad)
+			}
+		})
+	}
+
+	if _, err := os.Stat(filepath.Join(isolatedTmp, "okf-escaped-canary")); !os.IsNotExist(err) {
+		t.Errorf("expected no escaped directory in isolatedTmp, stat err=%v", err)
+	}
+	gitConfigAfter, err := os.ReadFile(filepath.Join(gc.clonePath, ".git", "config"))
+	if err != nil {
+		t.Fatalf("failed to re-read .git/config: %v", err)
+	}
+	if string(gitConfigBefore) != string(gitConfigAfter) {
+		t.Errorf("expected .git/config to remain unmodified")
+	}
+}
+
+func TestGitConnectorSymlinkEscapeRejected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires elevated privileges on Windows")
+	}
+
+	bareRepo := initBareGitRepoWithMain(t)
+	outsideDir := t.TempDir()
+	outsideConcept := filepath.Join(outsideDir, "secret.md")
+	if err := os.WriteFile(outsideConcept, []byte("---\ntype: Table\ntitle: Secret\n---\nTop secret\n"), 0644); err != nil {
+		t.Fatalf("failed to write outside concept: %v", err)
+	}
+
+	t.Run("Push_and_Pull_symlinked_subpath", func(t *testing.T) {
+		gc := NewGitConnector(NewStateManager(t.TempDir()))
+		cfg := &Config{}
+		cfg.Connectors.Git = &GitConfig{Repo: bareRepo, Branch: "main", Path: "concepts"}
+		if err := gc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		defer func() { _ = gc.Close() }()
+
+		if err := os.Symlink(outsideDir, filepath.Join(gc.clonePath, "concepts")); err != nil {
+			t.Fatalf("failed to create subpath symlink: %v", err)
+		}
+
+		c := &bundle.Concept{
+			ID:          "canary",
+			Path:        "canary.md",
+			Frontmatter: bundle.Frontmatter{Type: "Table", Title: "Canary"},
+			Body:        "should not escape",
+		}
+		if err := gc.Push(context.Background(), []*bundle.Concept{c}); err == nil {
+			t.Errorf("expected Push to reject symlinked subpath")
+		}
+		if _, err := os.Stat(filepath.Join(outsideDir, "canary.md")); !os.IsNotExist(err) {
+			t.Errorf("expected canary.md not to be written outside clonePath")
+		}
+
+		if _, err := gc.Pull(context.Background()); err == nil {
+			t.Errorf("expected Pull to reject symlinked subpath")
+		}
+	})
+
+	t.Run("Push_symlinked_subdir_and_file", func(t *testing.T) {
+		gc := NewGitConnector(NewStateManager(t.TempDir()))
+		cfg := &Config{}
+		cfg.Connectors.Git = &GitConfig{Repo: bareRepo, Branch: "main", Path: "concepts"}
+		if err := gc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		defer func() { _ = gc.Close() }()
+
+		conceptsDir := filepath.Join(gc.clonePath, "concepts")
+		if err := os.MkdirAll(conceptsDir, 0755); err != nil {
+			t.Fatalf("failed to create concepts dir: %v", err)
+		}
+		// Symlinked intermediate directory pointing outside
+		if err := os.Symlink(outsideDir, filepath.Join(conceptsDir, "escape_dir")); err != nil {
+			t.Fatalf("failed to create subdir symlink: %v", err)
+		}
+		// Symlinked intermediate directory pointing to .git
+		if err := os.Symlink(filepath.Join(gc.clonePath, ".git"), filepath.Join(conceptsDir, "git_dir")); err != nil {
+			t.Fatalf("failed to create .git symlink: %v", err)
+		}
+		// Symlinked target file pointing outside
+		outsideTarget := filepath.Join(outsideDir, "overwritten.md")
+		if err := os.Symlink(outsideTarget, filepath.Join(conceptsDir, "sym.md")); err != nil {
+			t.Fatalf("failed to create file symlink: %v", err)
+		}
+
+		for _, rel := range []string{"escape_dir/canary.md", "git_dir/config", "sym.md"} {
+			c := &bundle.Concept{
+				ID:          "sym",
+				Path:        rel,
+				Frontmatter: bundle.Frontmatter{Type: "Table", Title: "Sym"},
+				Body:        "should not write",
+			}
+			if err := gc.Push(context.Background(), []*bundle.Concept{c}); err == nil {
+				t.Errorf("expected Push to reject symlink path %q", rel)
+			}
+		}
+
+		if _, err := os.Stat(filepath.Join(outsideDir, "canary.md")); !os.IsNotExist(err) {
+			t.Errorf("expected canary.md not to be written through symlink subdir")
+		}
+		if _, err := os.Stat(outsideTarget); !os.IsNotExist(err) {
+			t.Errorf("expected overwritten.md not to be created through symlink file")
+		}
+	})
+
+	t.Run("Pull_symlinked_ancestor_dir", func(t *testing.T) {
+		gc := NewGitConnector(NewStateManager(t.TempDir()))
+		cfg := &Config{}
+		cfg.Connectors.Git = &GitConfig{Repo: bareRepo, Branch: "main", Path: "docs/concepts"}
+		if err := gc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		defer func() { _ = gc.Close() }()
+
+		if err := os.Symlink(outsideDir, filepath.Join(gc.clonePath, "docs")); err != nil {
+			t.Fatalf("failed to create ancestor symlink: %v", err)
+		}
+		if _, err := gc.Pull(context.Background()); err == nil {
+			t.Errorf("expected Pull to reject symlinked ancestor directory")
 		}
 	})
 }

@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"net"
 	"os"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -60,5 +63,89 @@ func TestRunServer_RemoteValidation(t *testing.T) {
 	}
 	if err := RunServer([]string{"--remote", "--bundle", "single-segment"}); err == nil {
 		t.Errorf("expected --remote with 1-segment bundle ID to fail")
+	}
+}
+
+func TestResolveMCPToken(t *testing.T) {
+	t.Run("empty flag and empty env", func(t *testing.T) {
+		t.Setenv("OKF_MCP_TOKEN", "")
+		if got := resolveMCPToken(""); got != "" {
+			t.Errorf("resolveMCPToken(\"\") = %q, want empty", got)
+		}
+	})
+
+	t.Run("uses OKF_MCP_TOKEN when flag omitted", func(t *testing.T) {
+		t.Setenv("OKF_MCP_TOKEN", "env-secret")
+		if got := resolveMCPToken(""); got != "env-secret" {
+			t.Errorf("resolveMCPToken(\"\") = %q, want %q", got, "env-secret")
+		}
+	})
+
+	t.Run("flag overrides OKF_MCP_TOKEN", func(t *testing.T) {
+		t.Setenv("OKF_MCP_TOKEN", "env-secret")
+		if got := resolveMCPToken("flag-secret"); got != "flag-secret" {
+			t.Errorf("resolveMCPToken(\"flag-secret\") = %q, want %q", got, "flag-secret")
+		}
+	})
+
+	t.Run("whitespace-only token treated as empty", func(t *testing.T) {
+		t.Setenv("OKF_MCP_TOKEN", "   ")
+		if got := resolveMCPToken("  "); got != "" {
+			t.Errorf("resolveMCPToken(\"  \") = %q, want empty", got)
+		}
+	})
+}
+
+func TestRunServer_HTTPNonLoopbackRequiresToken(t *testing.T) {
+	t.Setenv("OKF_MCP_TOKEN", "")
+
+	for _, bind := range []string{"0.0.0.0", "", "::"} {
+		t.Run("bind_"+bind, func(t *testing.T) {
+			err := RunServer([]string{
+				"--transport", "http",
+				"--bind", bind,
+				"--port", "0",
+				"--bundle", "../../testdata/bundles/sample",
+			})
+			if err == nil {
+				t.Fatalf("expected RunServer with --bind %q and no token to fail", bind)
+			}
+			if !strings.Contains(err.Error(), "OKF_MCP_TOKEN") {
+				t.Errorf("error = %q, want mention of OKF_MCP_TOKEN", err.Error())
+			}
+		})
+	}
+}
+
+func TestRunServer_HTTPDefaultLoopbackBind(t *testing.T) {
+	t.Setenv("OKF_MCP_TOKEN", "")
+
+	// Occupy a free loopback port so RunServer fails immediately on bind,
+	// confirming it attempts to bind 127.0.0.1:<port> without requiring a token.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to open test listener: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	_, portStr, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("failed to parse listener addr: %v", err)
+	}
+	if _, err := strconv.Atoi(portStr); err != nil {
+		t.Fatalf("invalid port %q: %v", portStr, err)
+	}
+
+	err = RunServer([]string{
+		"--transport", "http",
+		"--port", portStr,
+		"--bundle", "../../testdata/bundles/sample",
+	})
+	if err == nil {
+		t.Fatalf("expected bind conflict error on occupied loopback port %s", portStr)
+	}
+	wantAddr := net.JoinHostPort("127.0.0.1", portStr)
+	if !strings.Contains(err.Error(), wantAddr) {
+		t.Errorf("expected bind error to reference default loopback address %q, got: %v", wantAddr, err)
 	}
 }
