@@ -1001,7 +1001,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 	opts := ai.AskOptions{
 		Depth:       depth,
 		SeedConcept: seed,
-		Graph:       s.graph,
+		Graph:       snap.graph,
 	}
 
 	res, err := ai.AskBundle(ctx, snap.bundle, args.Query, opts)
