@@ -31,39 +31,11 @@ const HTMLTemplate = `<!DOCTYPE html>
         /* ── Reset & Box Model ──────────────────────────────────── */
         * { box-sizing: border-box; margin: 0; padding: 0; }
 
-        /* ── Design Tokens ──────────────────────────────────────── */
+        /* ── Design Tokens (shared from pkg/uitokens) ───────────── */
+        {{.TokensCSS}}
+
         :root {
-            --bg:        #f8fafc;
-            --surface:   #ffffff;
-            --border:    #e2e8f0;
-            --text:      #0f172a;
-            --muted:     #64748b;
-            --accent:    #2563eb;
-            --accent-bg: #eff6ff;
-            --code-bg:   #f1f5f9;
-            --shadow:    0 1px 3px rgba(0,0,0,0.08);
-            --radius:    6px;
             --sidebar-w: 260px;
-
-            /* Type colors — matches viz.html palette */
-            --c-dataset:   #8b5cf6;
-            --c-table:     #3b82f6;
-            --c-metric:    #10b981;
-            --c-reference: #10b981;
-            --c-playbook:  #f59e0b;
-            --c-default:   #94a3b8;
-        }
-
-        html.dark {
-            --bg:        #0f172a;
-            --surface:   #1e293b;
-            --border:    #334155;
-            --text:      #f1f5f9;
-            --muted:     #94a3b8;
-            --accent:    #60a5fa;
-            --accent-bg: #1e3a5f;
-            --code-bg:   #0f172a;
-            --shadow:    0 1px 3px rgba(0,0,0,0.4);
         }
 
         /* ── Base ───────────────────────────────────────────────── */
@@ -92,8 +64,8 @@ const HTMLTemplate = `<!DOCTYPE html>
         }
 
         .logo-badge {
-            background: linear-gradient(135deg, var(--accent), var(--c-dataset));
-            color: #fff;
+            background: linear-gradient(135deg, var(--c-table), var(--c-dataset));
+            color: var(--c-chip-fg);
             font-weight: 700;
             font-size: 11px;
             letter-spacing: 0.06em;
@@ -297,8 +269,9 @@ const HTMLTemplate = `<!DOCTYPE html>
 
         .nav-tag {
             font-size: 10px;
-            background: var(--border);
-            color: var(--muted);
+            background: var(--neutral-bg);
+            color: var(--neutral);
+            border: 1px solid var(--neutral-border);
             border-radius: 10px;
             padding: 1px 5px;
             flex-shrink: 0;
@@ -442,7 +415,7 @@ const HTMLTemplate = `<!DOCTYPE html>
             border-radius: 10px;
             font-size: 11px;
             font-weight: 600;
-            color: #fff;
+            color: var(--c-chip-fg);
             background: var(--c-default);
             text-transform: uppercase;
             letter-spacing: 0.5px;
@@ -654,18 +627,6 @@ const HTMLTemplate = `<!DOCTYPE html>
             text-transform: capitalize;
         }
 
-        .trust-badge.status-stable     { background: rgba(16,185,129,0.15); color: #059669; border: 1px solid rgba(16,185,129,0.3); }
-        .trust-badge.status-draft      { background: rgba(245,158,11,0.15); color: #d97706; border: 1px solid rgba(245,158,11,0.3); }
-        .trust-badge.status-deprecated { background: rgba(239,68,68,0.15); color: #dc2626; border: 1px solid rgba(239,68,68,0.3); }
-
-        .trust-badge.tier-human-reviewed, .trust-badge.tier-human       { background: rgba(37,99,235,0.15); color: #2563eb; border: 1px solid rgba(37,99,235,0.3); }
-        .trust-badge.tier-machine-confirmed, .trust-badge.tier-automated { background: rgba(100,116,139,0.15); color: #475569; border: 1px solid rgba(100,116,139,0.3); }
-        .trust-badge.tier-certified   { background: rgba(139,92,246,0.15); color: #7c3aed; border: 1px solid rgba(139,92,246,0.3); }
-        .trust-badge.tier-unverified  { background: rgba(148,163,184,0.1); color: #94a3b8; border: 1px solid rgba(148,163,184,0.2); }
-
-        .trust-badge.freshness-ok     { background: rgba(16,185,129,0.1); color: #10b981; }
-        .trust-badge.freshness-stale  { background: rgba(239,68,68,0.15); color: #ef4444; border: 1px solid rgba(239,68,68,0.3); }
-
         .attestation-card {
             background: var(--code-bg);
             border: 1px dashed var(--accent);
@@ -853,27 +814,25 @@ function esc(s) {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   Type → color mapping (matches viz.html)
+   Type → color mapping (injected from pkg/uitokens)
 ═══════════════════════════════════════════════════════════════ */
-const TYPE_COLORS = {
-    'dataset':          '#8b5cf6',
-    'bigquery dataset': '#8b5cf6',
-    'table':            '#3b82f6',
-    'bigquery table':   '#3b82f6',
-    'spanner table':    '#3b82f6',
-    'postgres table':   '#3b82f6',
-    'metric':           '#10b981',
-    'reference':        '#10b981',
-    'playbook':         '#f59e0b',
-};
+const TYPE_COLORS = {{.TypeColorsJSON}};
+const DEFAULT_TYPE_COLOR = {{.DefaultTypeColor}};
 
 function typeColor(type) {
-    if (!type) return '#94a3b8';
-    const lower = type.toLowerCase();
-    for (const key in TYPE_COLORS) {
-        if (lower.includes(key)) return TYPE_COLORS[key];
+    if (!type) return DEFAULT_TYPE_COLOR;
+    const lower = String(type).trim().toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(TYPE_COLORS, lower)) {
+        return TYPE_COLORS[lower];
     }
-    return '#94a3b8';
+    for (const key in TYPE_COLORS) {
+        if (!Object.prototype.hasOwnProperty.call(TYPE_COLORS, key)) continue;
+        const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp('(?:^|\\W)' + escapedKey + '(?:$|\\W)').test(lower)) {
+            return TYPE_COLORS[key];
+        }
+    }
+    return DEFAULT_TYPE_COLOR;
 }
 
 /* ═══════════════════════════════════════════════════════════════

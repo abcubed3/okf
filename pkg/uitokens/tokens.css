@@ -1,0 +1,128 @@
+/* Shared WCAG 2.2 AA design tokens for OKF documentation portal and MCP Apps UI */
+:root {
+  --bg:        var(--color-background-primary, #f8fafc);
+  --surface:   var(--color-background-secondary, #ffffff);
+  --border:    var(--color-border-primary, #e2e8f0);
+  --text:      var(--color-text-primary, #0f172a);
+  --muted:     var(--color-text-secondary, #475569);
+  --accent:    var(--color-ring-primary, #2563eb);
+  --accent-fg: #ffffff;
+  --accent-bg: #eff6ff;
+  --code-bg:   var(--color-background-tertiary, #f1f5f9);
+  --shadow:    0 1px 3px rgba(0, 0, 0, 0.08);
+  --radius:    6px;
+
+  /* Concept type chip fills (paired with --c-chip-fg: #ffffff) */
+  --c-dataset:     #6d28d9;
+  --c-table:       #1d4ed8;
+  --c-metric:      #047857;
+  --c-reference:   #047857;
+  --c-playbook:    #b45309;
+  --c-computation: #be185d;
+  --c-default:     #475569;
+  --c-chip-fg:     #ffffff;
+
+  /* Semantic status, trust, and banner tokens (opaque bg + fg pairs >= 4.5:1) */
+  --ok:               #065f46;
+  --ok-bg:            #dcfce7;
+  --ok-border:        #86efac;
+
+  --warn:             #92400e;
+  --warn-bg:          #fef3c7;
+  --warn-border:      #fcd34d;
+
+  --danger:           #991b1b;
+  --danger-bg:        #fee2e2;
+  --danger-border:    #fca5a5;
+
+  --info:             #1d4ed8;
+  --info-bg:          #dbeafe;
+  --info-border:      #93c5fd;
+
+  --certified:        #6d28d9;
+  --certified-bg:     #ede9fe;
+  --certified-border: #c4b5fd;
+
+  --neutral:          #334155;
+  --neutral-bg:       #e2e8f0;
+  --neutral-border:   #cbd5e1;
+}
+
+html.dark {
+  --bg:        var(--color-background-primary, #0f172a);
+  --surface:   var(--color-background-secondary, #1e293b);
+  --border:    var(--color-border-primary, #334155);
+  --text:      var(--color-text-primary, #f1f5f9);
+  --muted:     var(--color-text-secondary, #cbd5e1);
+  --accent:    var(--color-ring-primary, #60a5fa);
+  --accent-fg: #0f172a;
+  --accent-bg: #1e3a5f;
+  --code-bg:   var(--color-background-tertiary, #0b1220);
+  --shadow:    0 1px 3px rgba(0, 0, 0, 0.4);
+
+  --ok:               #86efac;
+  --ok-bg:            #064e3b;
+  --ok-border:        #047857;
+
+  --warn:             #fde68a;
+  --warn-bg:          #451a03;
+  --warn-border:      #b45309;
+
+  --danger:           #fecaca;
+  --danger-bg:        #450a0a;
+  --danger-border:    #b91c1c;
+
+  --info:             #bfdbfe;
+  --info-bg:          #1e3a5f;
+  --info-border:      #2563eb;
+
+  --certified:        #ddd6fe;
+  --certified-bg:     #3b0764;
+  --certified-border: #7c3aed;
+
+  --neutral:          #e2e8f0;
+  --neutral-bg:       #334155;
+  --neutral-border:   #475569;
+}
+
+/* Shared semantic trust & freshness badge styles */
+.trust-badge.status-stable,
+.trust-badge.freshness-ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border: 1px solid var(--ok-border);
+}
+
+.trust-badge.status-draft {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
+}
+
+.trust-badge.status-deprecated,
+.trust-badge.freshness-stale {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid var(--danger-border);
+}
+
+.trust-badge.tier-human-reviewed,
+.trust-badge.tier-human {
+  background: var(--info-bg);
+  color: var(--info);
+  border: 1px solid var(--info-border);
+}
+
+.trust-badge.tier-certified {
+  background: var(--certified-bg);
+  color: var(--certified);
+  border: 1px solid var(--certified-border);
+}
+
+.trust-badge.tier-machine-confirmed,
+.trust-badge.tier-automated,
+.trust-badge.tier-unverified {
+  background: var(--neutral-bg);
+  color: var(--neutral);
+  border: 1px solid var(--neutral-border);
+}
