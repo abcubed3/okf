@@ -4,6 +4,7 @@ package harvester
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"cloud.google.com/go/bigquery"
 	"google.golang.org/api/iterator"
@@ -15,6 +16,9 @@ type BigQueryProvider struct {
 	Client *bigquery.Client
 	// Dataset is the dataset name (e.g. "my_dataset").
 	Dataset string
+
+	mu            sync.Mutex
+	cachedColumns map[string][]ColumnMetadata
 }
 
 // NewBigQueryProvider creates a new BigQueryProvider.
@@ -27,9 +31,31 @@ func (p *BigQueryProvider) TypeString() string {
 	return "BigQuery"
 }
 
+// parseBigQuerySchema converts a BigQuery table schema into ColumnMetadata entries.
+func parseBigQuerySchema(schema bigquery.Schema) []ColumnMetadata {
+	var columns []ColumnMetadata
+	for _, field := range schema {
+		dataType := string(field.Type)
+		if field.Repeated {
+			dataType = "ARRAY<" + dataType + ">"
+		}
+		isNullable := !field.Required
+
+		columns = append(columns, ColumnMetadata{
+			Name:        field.Name,
+			DataType:    dataType,
+			IsNullable:  isNullable,
+			DefaultVal:  "", // BigQuery does not expose default values in standard table schemas
+			Description: field.Description,
+		})
+	}
+	return columns
+}
+
 // GetTables queries BigQuery tables and their descriptions.
 func (p *BigQueryProvider) GetTables(ctx context.Context) ([]TableMetadata, error) {
 	var tables []TableMetadata
+	cached := make(map[string][]ColumnMetadata)
 	ds := p.Client.Dataset(p.Dataset)
 	it := ds.Tables(ctx)
 
@@ -54,8 +80,13 @@ func (p *BigQueryProvider) GetTables(ctx context.Context) ([]TableMetadata, erro
 				Name:        t.TableID,
 				Description: meta.Description,
 			})
+			cached[t.TableID] = parseBigQuerySchema(meta.Schema)
 		}
 	}
+
+	p.mu.Lock()
+	p.cachedColumns = cached
+	p.mu.Unlock()
 
 	return tables, nil
 }
@@ -68,24 +99,36 @@ func (p *BigQueryProvider) GetColumns(ctx context.Context, tableName string) ([]
 		return nil, fmt.Errorf("failed to fetch metadata for BigQuery table %q: %w", tableName, err)
 	}
 
-	var columns []ColumnMetadata
-	for _, field := range meta.Schema {
-		dataType := string(field.Type)
-		if field.Repeated {
-			dataType = "ARRAY<" + dataType + ">"
-		}
-		isNullable := !field.Required
+	return parseBigQuerySchema(meta.Schema), nil
+}
 
-		columns = append(columns, ColumnMetadata{
-			Name:        field.Name,
-			DataType:    dataType,
-			IsNullable:  isNullable,
-			DefaultVal:  "", // BigQuery does not expose default values in standard table schemas
-			Description: field.Description,
-		})
+// GetAllColumns returns cached column schemas for all regular tables in the dataset.
+// If GetTables has not been called yet, it runs table discovery first to populate the cache.
+func (p *BigQueryProvider) GetAllColumns(ctx context.Context) (map[string][]ColumnMetadata, error) {
+	p.mu.Lock()
+	cached := p.cachedColumns
+	p.mu.Unlock()
+
+	if cached == nil {
+		if _, err := p.GetTables(ctx); err != nil {
+			return nil, err
+		}
+		p.mu.Lock()
+		cached = p.cachedColumns
+		p.mu.Unlock()
 	}
 
-	return columns, nil
+	result := make(map[string][]ColumnMetadata, len(cached))
+	for tableName, cols := range cached {
+		if len(cols) > 0 {
+			copied := make([]ColumnMetadata, len(cols))
+			copy(copied, cols)
+			result[tableName] = copied
+		} else {
+			result[tableName] = nil
+		}
+	}
+	return result, nil
 }
 
 // GetForeignKeys returns nil, nil as BigQuery does not enforce standard relational foreign keys.

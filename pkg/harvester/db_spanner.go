@@ -111,6 +111,47 @@ func (p *SpannerProvider) GetColumns(ctx context.Context, tableName string) ([]C
 	return columns, nil
 }
 
+// GetAllColumns queries Spanner columns for all tables in the default schema.
+func (p *SpannerProvider) GetAllColumns(ctx context.Context) (map[string][]ColumnMetadata, error) {
+	query := `
+		SELECT 
+			table_name,
+			column_name,
+			spanner_type,
+			is_nullable,
+			COALESCE(column_default, '') AS column_default
+		FROM 
+			information_schema.columns
+		WHERE 
+			table_schema = ''
+		ORDER BY 
+			table_name, ordinal_position;
+	`
+
+	rows, err := p.DB.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query Spanner columns: %w", err)
+	}
+	defer rows.Close()
+
+	columnsByTable := make(map[string][]ColumnMetadata)
+	for rows.Next() {
+		var tableName string
+		var col ColumnMetadata
+		var isNullableStr string
+		if err := rows.Scan(&tableName, &col.Name, &col.DataType, &isNullableStr, &col.DefaultVal); err != nil {
+			return nil, fmt.Errorf("failed to scan Spanner column: %w", err)
+		}
+		col.IsNullable = (isNullableStr == "YES")
+		columnsByTable[tableName] = append(columnsByTable[tableName], col)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("column row iteration error: %w", err)
+	}
+
+	return columnsByTable, nil
+}
+
 // GetForeignKeys queries Spanner foreign keys from INFORMATION_SCHEMA.
 func (p *SpannerProvider) GetForeignKeys(ctx context.Context) ([]ForeignKeyMetadata, error) {
 	// Spanner does not support constraint_column_usage.
