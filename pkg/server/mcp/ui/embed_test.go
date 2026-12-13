@@ -13,12 +13,10 @@ func TestRenderViewHTML_AllViewsAndConcurrent(t *testing.T) {
 	views := []string{"explorer", "assembler", "qa", "skill", "governance"}
 
 	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
+	for range 8 {
 		for _, v := range views {
 			view := v
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				html, err := RenderViewHTML(view)
 				if err != nil {
 					t.Errorf("RenderViewHTML(%q) error: %v", view, err)
@@ -40,7 +38,7 @@ func TestRenderViewHTML_AllViewsAndConcurrent(t *testing.T) {
 				if !strings.Contains(html, uitokens.TypeColorsJSON()) {
 					t.Errorf("RenderViewHTML(%q) missing canonical uitokens TYPE_COLORS JSON", view)
 				}
-			}()
+			})
 		}
 	}
 	wg.Wait()

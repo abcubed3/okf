@@ -84,7 +84,6 @@ func WriteConceptsWithOptions(concepts []*bundle.Concept, outputDir string, opts
 	var g errgroup.Group
 
 	for i, c := range concepts {
-		i, c := i, c // capture range variables
 		g.Go(func() error {
 			if c == nil {
 				return fmt.Errorf("concept at index %d is nil", i)

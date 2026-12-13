@@ -109,8 +109,7 @@ func TestOTelMiddleware_SpansMetricsAndErrors(t *testing.T) {
 	srv, sr, reader := newInstrumentedTestServer(t)
 
 	clientTransport, serverTransport := sdk.NewInMemoryTransports()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	go func() {
 		_ = srv.sdkServer.Run(withNetworkTransport(ctx, "pipe"), serverTransport)
@@ -319,8 +318,7 @@ func TestOTelMiddleware_StdioMetaContextAndBaggagePropagation(t *testing.T) {
 	})
 
 	clientTransport, serverTransport := sdk.NewInMemoryTransports()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	go func() { _ = srv.sdkServer.Run(withNetworkTransport(ctx, "pipe"), serverTransport) }()
 
@@ -465,8 +463,7 @@ func BenchmarkMCPToolsCall_NoopOTel(b *testing.B) {
 	}
 
 	clientTransport, serverTransport := sdk.NewInMemoryTransports()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := b.Context()
 
 	go func() { _ = srv.sdkServer.Run(ctx, serverTransport) }()
 

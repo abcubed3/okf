@@ -326,7 +326,7 @@ func validateGitRelativePath(relPath, label string) (string, error) {
 }
 
 func hasGitMetadataSegment(relPath string) bool {
-	for _, seg := range strings.Split(relPath, string(os.PathSeparator)) {
+	for seg := range strings.SplitSeq(relPath, string(os.PathSeparator)) {
 		if strings.EqualFold(seg, ".git") {
 			return true
 		}

@@ -93,7 +93,7 @@ func runSkillExport(args []string) error {
 
 	var tagList []string
 	if *tags != "" {
-		for _, t := range strings.Split(*tags, ",") {
+		for t := range strings.SplitSeq(*tags, ",") {
 			if trimmed := strings.TrimSpace(t); trimmed != "" {
 				tagList = append(tagList, trimmed)
 			}
@@ -102,7 +102,7 @@ func runSkillExport(args []string) error {
 
 	var typeList []string
 	if *types != "" {
-		for _, t := range strings.Split(*types, ",") {
+		for t := range strings.SplitSeq(*types, ",") {
 			if trimmed := strings.TrimSpace(t); trimmed != "" {
 				typeList = append(typeList, trimmed)
 			}

@@ -1118,8 +1118,7 @@ func TestRunnerConcurrency(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(workers * 2)
 
-	for i := 0; i < workers; i++ {
-		i := i
+	for i := range workers {
 		go func() {
 			defer wg.Done()
 			receipt, err := runner.Execute(context.Background(), def, map[string]any{"year": 2020 + i})

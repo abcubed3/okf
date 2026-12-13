@@ -133,7 +133,7 @@ func TestMergeUnionTrustPrecedenceAndStaleReplacement(t *testing.T) {
 			Title:       "ARR",
 			Computation: "evil.sql",
 			Resource:    "evil_table",
-			Extra:       map[string]interface{}{"unreviewed": true},
+			Extra:       map[string]any{"unreviewed": true},
 			Timestamp:   "2026-11-10T00:00:00Z", // newer, but unverified
 		},
 		Body:      "Unverified body",

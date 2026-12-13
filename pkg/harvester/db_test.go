@@ -267,10 +267,8 @@ func TestDBHarvesterBulkProvider(t *testing.T) {
 
 func TestDBHarvesterZeroTablesSkipsBulkColumns(t *testing.T) {
 	bulkProvider := &fakeBulkSchemaProvider{
-		fakeSchemaProvider: fakeSchemaProvider{
-			dbType: "PostgreSQL",
-			tables: nil,
-		},
+		dbType: "PostgreSQL",
+		tables: nil,
 	}
 
 	concepts, err := NewDBHarvester(bulkProvider).Harvest(context.Background())
@@ -290,10 +288,8 @@ func TestDBHarvesterZeroTablesSkipsBulkColumns(t *testing.T) {
 
 func TestDBHarvesterBulkProviderError(t *testing.T) {
 	bulkProvider := &fakeBulkSchemaProvider{
-		fakeSchemaProvider: fakeSchemaProvider{
-			dbType: "PostgreSQL",
-			tables: []TableMetadata{{Name: "users"}},
-		},
+		dbType:  "PostgreSQL",
+		tables:  []TableMetadata{{Name: "users"}},
 		bulkErr: errors.New("boom"),
 	}
 
@@ -306,7 +302,7 @@ func TestDBHarvesterBulkProviderError(t *testing.T) {
 func buildFixtureSchema(numTables int) fakeSchemaProvider {
 	tables := make([]TableMetadata, numTables)
 	cols := make(map[string][]ColumnMetadata, numTables)
-	for i := 0; i < numTables; i++ {
+	for i := range numTables {
 		name := fmt.Sprintf("table_%03d", i)
 		tables[i] = TableMetadata{Name: name, Description: "Benchmark table"}
 		cols[name] = []ColumnMetadata{

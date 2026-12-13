@@ -346,11 +346,11 @@ func Generate(bundlePath, outputPath string) error {
 
 // extractTitleFromMarkdown pulls the first `# ` header from markdown.
 func extractTitleFromMarkdown(md string) string {
-	lines := strings.Split(md, "\n")
-	for _, line := range lines {
+	lines := strings.SplitSeq(md, "\n")
+	for line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "# ") {
-			return strings.TrimSpace(strings.TrimPrefix(trimmed, "# "))
+		if after, ok := strings.CutPrefix(trimmed, "# "); ok {
+			return strings.TrimSpace(after)
 		}
 	}
 	return ""

@@ -387,7 +387,7 @@ func TestValidateLogFile_SinglePassAllocRegression(t *testing.T) {
 
 func BenchmarkValidateBundle(b *testing.B) {
 	bundleObj := bundle.NewBundle("/fake/path")
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		id := fmt.Sprintf("concept-%d", i)
 		bundleObj.Concepts[id] = &bundle.Concept{
 			ID:   id,
@@ -408,7 +408,7 @@ func BenchmarkValidateBundle(b *testing.B) {
 
 func BenchmarkValidateBundle_LinkFree(b *testing.B) {
 	bundleObj := bundle.NewBundle("/fake/path")
-	for i := 0; i < 100; i++ {
+	for i := range 100 {
 		id := fmt.Sprintf("concept-%d", i)
 		bundleObj.Concepts[id] = &bundle.Concept{
 			ID:   id,
@@ -431,7 +431,7 @@ func BenchmarkValidateBundle_LogFiles(b *testing.B) {
 	bundleObj := bundle.NewBundle("/fake/path")
 	var logLines []string
 	logLines = append(logLines, "# Change Log", "")
-	for i := 0; i < 25; i++ {
+	for i := range 25 {
 		id := fmt.Sprintf("concept-%d", i)
 		bundleObj.Concepts[id] = &bundle.Concept{
 			ID:   id,

@@ -209,7 +209,7 @@ func TestMySQLProviderResolveSchemaCached(t *testing.T) {
 	const goroutines = 8
 	var wg sync.WaitGroup
 	wg.Add(goroutines)
-	for i := 0; i < goroutines; i++ {
+	for range goroutines {
 		go func() {
 			defer wg.Done()
 			schema, err := p.resolveSchema(context.Background())

@@ -49,8 +49,7 @@ func TestMCPServer(t *testing.T) {
 	clientTransport, serverTransport := sdk.NewInMemoryTransports()
 
 	// Start server in background
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	serverErrChan := make(chan error, 1)
 	go func() {
@@ -629,9 +628,7 @@ func TestMCPServer_AskKnowledgeBase_UsesCachedGraphAndConcurrentSafe(t *testing.
 	errCh := make(chan error, workers*iters)
 	var wg sync.WaitGroup
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range iters {
 				_, out, callErr := srv.handleAskKnowledgeBase(ctx, nil, args)
 				if callErr != nil {
@@ -643,7 +640,7 @@ func TestMCPServer_AskKnowledgeBase_UsesCachedGraphAndConcurrentSafe(t *testing.
 					return
 				}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	close(errCh)

@@ -138,15 +138,13 @@ func ReadContainedFile(bundleRoot, relPath string) ([]byte, error) {
 }
 
 func sanitizePathError(op, displayRel string, err error) error {
-	var pathErr *os.PathError
-	if errors.As(err, &pathErr) {
+	if pathErr, ok := errors.AsType[*os.PathError](err); ok {
 		if strings.Contains(pathErr.Err.Error(), "escapes from parent") {
 			return fmt.Errorf("symlink %q: %w", displayRel, ErrPathEscapesRoot)
 		}
 		return fmt.Errorf("%s %q: %w", op, displayRel, pathErr.Err)
 	}
-	var linkErr *os.LinkError
-	if errors.As(err, &linkErr) {
+	if linkErr, ok := errors.AsType[*os.LinkError](err); ok {
 		return fmt.Errorf("%s %q: %w", op, displayRel, linkErr.Err)
 	}
 	if strings.Contains(err.Error(), "escapes from parent") {
