@@ -88,7 +88,7 @@ func printUsage() {
 	fmt.Println("  assemble <id> [flags]    Assemble dynamic context from a concept ID")
 	fmt.Println("  lsp                      Start the OKF Language Server Protocol implementation")
 	fmt.Println("  mcp [flags]              Start the OKF MCP (Model Context Protocol) Server")
-	fmt.Println("  doc [flags]              Compile OKF bundle into an interactive documentation portal")
+	fmt.Println("  doc [serve] [flags]      Compile or locally preview an OKF documentation portal with live reload")
 	fmt.Println("  sync [flags]             Start the bi-directional knowledge sync daemon")
 	fmt.Println("  export <type> [flags]    Export OKF bundles to other structured metadata formats")
 	fmt.Println("  diff <path-a> <path-b>   Compare two OKF bundles for drift")
