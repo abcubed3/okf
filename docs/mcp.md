@@ -16,7 +16,15 @@ For MCP clients that support Streamable HTTP, start the server on port `8080`:
 okf mcp --transport http --port 8080 --bundle ./okf-bundle
 ```
 
-The HTTP transport defaults to port `8080`, so `--port` can be omitted to use that default. The local server is available at `http://127.0.0.1:8080/mcp`.
+The HTTP transport binds `127.0.0.1` by default (`--bind 127.0.0.1`) and defaults to port `8080`, so `--port` can be omitted to use that default. The local server is available at `http://127.0.0.1:8080` and validates the HTTP `Host` header against loopback hosts to prevent DNS rebinding.
+
+To expose the HTTP server on a non-loopback interface (such as inside a container or shared network), specify `--bind` and configure a bearer token via the `OKF_MCP_TOKEN` environment variable (recommended over `--token` to avoid exposing secrets in process lists):
+
+```bash
+OKF_MCP_TOKEN=<secret> okf mcp --transport http --bind 0.0.0.0 --port 8080 --bundle ./okf-bundle
+```
+
+Non-loopback bindings refuse to start unless a bearer token is configured. Clients must authenticate using the `Authorization: Bearer <secret>` HTTP header.
 
 ## Capabilities
 

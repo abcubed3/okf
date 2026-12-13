@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/internal/links"
 	"github.com/abcubed3/okf/pkg/parser"
 )
@@ -75,6 +75,10 @@ func ResolveBundleID(b *bundle.Bundle, explicitID string) (string, error) {
 // PublishBundleWithID validates, packages, and pushes a bundle to the OKF Hub using an explicit
 // or root index.md-declared canonical <org>/<bundle> ID.
 func PublishBundleWithID(bundlePath, bundleID, host, apiKey string) error {
+	if _, err := hubclient.ValidateHubHostURL(host); err != nil {
+		return err
+	}
+
 	localPath, cleanup, err := parser.ResolvePath(bundlePath)
 	if err != nil {
 		return fmt.Errorf("failed to resolve bundle path: %w", err)
@@ -148,26 +152,22 @@ func PublishBundleWithID(bundlePath, bundleID, host, apiKey string) error {
 	}
 
 	// 4. Send HTTP POST with a 30-second timeout to prevent infinite hangs.
-	url := fmt.Sprintf("%s/api/bundles", host)
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(data))
+	req, err := hubclient.NewRequest(context.Background(), http.MethodPost, host, "/api/bundles", apiKey, bytes.NewBuffer(data))
 	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+		return err
 	}
-
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := hubclient.Do(nil, req, 30*time.Second)
 	if err != nil {
 		return fmt.Errorf("network error during publish: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
-		if len(body) > 0 {
-			return fmt.Errorf("server returned error %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		body := hubclient.ReadErrorBody(resp.Body)
+		if body != "" {
+			return fmt.Errorf("server returned error %d: %s", resp.StatusCode, body)
 		}
 		return fmt.Errorf("server returned error code: %d", resp.StatusCode)
 	}

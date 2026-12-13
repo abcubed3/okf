@@ -3,8 +3,8 @@ package bundle
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -699,26 +699,11 @@ func (c *Concept) ResolveComputation(bundleRoot string) (string, error) {
 		return "", fmt.Errorf("computation path %q escapes bundle root", compPath)
 	}
 
-	fullTarget := filepath.Join(absRoot, filepath.FromSlash(relSlash))
-	relOS, err := filepath.Rel(absRoot, fullTarget)
-	if err != nil || relOS == ".." || strings.HasPrefix(relOS, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("computation path %q escapes bundle root", compPath)
-	}
-	realRoot, err := filepath.EvalSymlinks(absRoot)
+	data, err := links.ReadContainedFile(absRoot, filepath.FromSlash(relSlash))
 	if err != nil {
-		return "", err
-	}
-	realTarget, err := filepath.EvalSymlinks(fullTarget)
-	if err != nil {
-		return "", err
-	}
-	realRel, err := filepath.Rel(realRoot, realTarget)
-	if err != nil || realRel == ".." || strings.HasPrefix(realRel, ".."+string(os.PathSeparator)) {
-		return "", fmt.Errorf("computation symlink %q escapes bundle root", compPath)
-	}
-
-	data, err := os.ReadFile(realTarget)
-	if err != nil {
+		if errors.Is(err, links.ErrPathEscapesRoot) {
+			return "", fmt.Errorf("computation symlink %q escapes bundle root", compPath)
+		}
 		return "", err
 	}
 	return strings.TrimSpace(string(data)), nil

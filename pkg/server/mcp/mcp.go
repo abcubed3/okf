@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/abcubed3/okf/pkg/ai"
 	"github.com/abcubed3/okf/pkg/assembly"
@@ -23,6 +26,18 @@ import (
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.yaml.in/yaml/v4"
 )
+
+const defaultWatchDebounce = 150 * time.Millisecond
+
+// bundleSnapshot holds an immutable, consistent view of the parsed OKF bundle,
+// its concept relationship graph, and its precomputed lowercase search index.
+// Once stored in Server.snapshot, a bundleSnapshot and all of its fields must
+// be treated as strictly read-only.
+type bundleSnapshot struct {
+	bundle      *bundle.Bundle
+	graph       *assembly.ConceptGraph
+	searchTexts map[string]string
+}
 
 // Server wraps the MCP Server implementation and references the OKF bundle/graph.
 type Server struct {
@@ -42,6 +57,14 @@ type Server struct {
 	searchTexts map[string]string
 	// askBundle executes grounded Q&A against a bundle snapshot; defaults to ai.AskBundle when nil.
 	askBundle func(ctx context.Context, b *bundle.Bundle, query string, opts ai.AskOptions) (*ai.AskResult, error)
+	// snapshot holds the currently active immutable bundle snapshot for lock-free reads.
+	snapshot atomic.Pointer[bundleSnapshot]
+	// reloadMu serializes background and direct reloadBundle calls without blocking readers.
+	reloadMu sync.Mutex
+	// watchDebounce configures the debounce window for StartWatcher (defaults to defaultWatchDebounce).
+	watchDebounce time.Duration
+	// reloadHook is an optional test hook invoked inside reloadBundle before publishing the new snapshot.
+	reloadHook func()
 }
 
 // NewMCPServer parses the OKF bundle and initializes the MCP Server.
@@ -75,13 +98,16 @@ func NewMCPServer(bundlePath string) (*Server, error) {
 	)
 
 	s := &Server{
-		bundlePath: absPath,
-		sdkServer:  sdkServer,
-		bundle:     b,
-		graph:      g,
+		bundlePath:    absPath,
+		sdkServer:     sdkServer,
+		watchDebounce: defaultWatchDebounce,
 	}
+	s.snapshot.Store(&bundleSnapshot{
+		bundle:      b,
+		graph:       g,
+		searchTexts: buildSearchIndex(b),
+	})
 
-	s.rebuildSearchIndex()
 	s.registerCapabilities()
 
 	return s, nil
@@ -96,11 +122,10 @@ func (s *Server) registerCapabilities() {
 		MIMEType:    "text/markdown",
 		Description: "List of all concepts in the OKF bundle",
 	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		snap := s.snapshot.Load()
 
 		var indexBuilder strings.Builder
-		bundleTitle := s.bundle.Title
+		bundleTitle := snap.bundle.Title
 		if bundleTitle == "" {
 			bundleTitle = "OKF Bundle Index"
 		}
@@ -108,24 +133,24 @@ func (s *Server) registerCapabilities() {
 		if bundleTitle != "OKF Bundle Index" {
 			indexBuilder.WriteString("<!-- OKF Bundle Index -->\n")
 		}
-		if s.bundle.Description != "" {
-			indexBuilder.WriteString(s.bundle.Description)
+		if snap.bundle.Description != "" {
+			indexBuilder.WriteString(snap.bundle.Description)
 			indexBuilder.WriteString("\n\n")
 		}
-		if s.bundle.OKFVersion != "" || s.bundle.License != "" {
-			ver := s.bundle.OKFVersion
+		if snap.bundle.OKFVersion != "" || snap.bundle.License != "" {
+			ver := snap.bundle.OKFVersion
 			if ver == "" {
 				ver = "0.3"
 			}
 			_, _ = fmt.Fprintf(&indexBuilder, "- **OKF Version:** `%s`\n", ver)
-			if s.bundle.License != "" {
-				_, _ = fmt.Fprintf(&indexBuilder, "- **License:** `%s`\n", s.bundle.License)
+			if snap.bundle.License != "" {
+				_, _ = fmt.Fprintf(&indexBuilder, "- **License:** `%s`\n", snap.bundle.License)
 			}
 			indexBuilder.WriteString("\n")
 		}
-		ids := sortedValidConceptIDs(s.bundle)
+		ids := sortedValidConceptIDs(snap.bundle)
 		for _, id := range ids {
-			c := s.bundle.Concepts[id]
+			c := snap.bundle.Concepts[id]
 			_, _ = fmt.Fprintf(&indexBuilder, "- [%s](okf://concept/%s) (%s): %s\n", c.Frontmatter.Title, c.ID, c.Frontmatter.Type, c.Frontmatter.Desc)
 		}
 		return &sdk.ReadResourceResult{
@@ -146,12 +171,11 @@ func (s *Server) registerCapabilities() {
 		MIMEType:    "text/markdown",
 		Description: "Raw OKF concept document including frontmatter and body",
 	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		snap := s.snapshot.Load()
 
 		uri := req.Params.URI
 		id := strings.TrimPrefix(uri, "okf://concept/")
-		concept, exists := s.bundle.GetConcept(id)
+		concept, exists := snap.bundle.GetConcept(id)
 		if !exists {
 			return nil, fmt.Errorf("concept %q not found", id)
 		}
@@ -187,8 +211,7 @@ func (s *Server) registerCapabilities() {
 			},
 		},
 	}, func(ctx context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		snap := s.snapshot.Load()
 
 		id, ok := req.Params.Arguments["id"]
 		if !ok || id == "" {
@@ -203,7 +226,7 @@ func (s *Server) registerCapabilities() {
 			}
 		}
 
-		res, err := assembly.AssembleContext(s.graph, id, opts)
+		res, err := assembly.AssembleContext(snap.graph, id, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -299,22 +322,78 @@ func isAllowedLocalOrigin(origin string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1"
 }
 
-// StartHTTP starts the server using HTTP transport (HTTP/streaming endpoint).
-func (s *Server) StartHTTP(addr string) error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	if err := s.StartWatcher(ctx); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: Failed to start file watcher: %v\n", err)
+// IsLoopbackHost reports whether host is a loopback hostname or IP address
+// (localhost, 127.0.0.0/8, or ::1).
+func IsLoopbackHost(host string) bool {
+	if host == "" {
+		return false
 	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
 
+// ValidateHTTPBind validates the HTTP listen address and ensures a bearer token
+// is configured whenever the server binds to a non-loopback interface.
+func ValidateHTTPBind(addr, token string) (isLoopback bool, err error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false, fmt.Errorf("invalid HTTP listen address %q: %w", addr, err)
+	}
+	isLoopback = IsLoopbackHost(host)
+	if !isLoopback && strings.TrimSpace(token) == "" {
+		return false, fmt.Errorf("refusing to bind MCP HTTP server to non-loopback address %q without a bearer token; set OKF_MCP_TOKEN (recommended) or pass --token", addr)
+	}
+	return isLoopback, nil
+}
+
+// isAllowedLoopbackHostHeader validates an HTTP Host header against loopback hosts
+// to mitigate DNS rebinding attacks when the server is bound to loopback.
+func isAllowedLoopbackHostHeader(hostHeader string) bool {
+	if hostHeader == "" {
+		return false
+	}
+	host := hostHeader
+	if h, port, err := net.SplitHostPort(hostHeader); err == nil {
+		if port == "" {
+			return false
+		}
+		for i := 0; i < len(port); i++ {
+			if port[i] < '0' || port[i] > '9' {
+				return false
+			}
+		}
+		if strings.HasPrefix(hostHeader, "[") && net.ParseIP(h) == nil {
+			return false
+		}
+		host = h
+	} else if strings.HasPrefix(hostHeader, "[") && strings.HasSuffix(hostHeader, "]") {
+		inner := hostHeader[1 : len(hostHeader)-1]
+		ip := net.ParseIP(inner)
+		return ip != nil && ip.IsLoopback()
+	} else if strings.Contains(hostHeader, ":") {
+		ip := net.ParseIP(hostHeader)
+		return ip != nil && ip.IsLoopback()
+	}
+	return IsLoopbackHost(host)
+}
+
+func (s *Server) httpHandler(loopbackOnly bool) http.Handler {
 	handler := sdk.NewStreamableHTTPHandler(func(req *http.Request) *sdk.Server {
 		return s.sdkServer
 	}, nil)
 
-	// Secure HTTP Handler with CORS boundaries and Bearer Token authentication
-	secureHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 1. CORS check
+	// Secure HTTP Handler with Host validation, CORS boundaries, and Bearer Token authentication
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 1. Host header validation when bound to loopback (DNS rebinding protection)
+		if loopbackOnly && !isAllowedLoopbackHostHeader(r.Host) {
+			http.Error(w, "Forbidden host", http.StatusForbidden)
+			return
+		}
+
+		// 2. CORS check
 		origin := r.Header.Get("Origin")
 		if origin != "" {
 			// Restrict origin to localhost / local IP addresses
@@ -336,28 +415,43 @@ func (s *Server) StartHTTP(addr string) error {
 			return
 		}
 
-		// 2. Token authentication validation
+		// 3. Bearer token authentication validation (Authorization header only)
 		if s.Token != "" {
-			reqToken := r.URL.Query().Get("token")
-			if reqToken == "" {
-				authHeader := r.Header.Get("Authorization")
-				if strings.HasPrefix(authHeader, "Bearer ") {
-					reqToken = strings.TrimPrefix(authHeader, "Bearer ")
-				}
+			var reqToken string
+			if scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") {
+				reqToken = tok
 			}
 
 			if subtle.ConstantTimeCompare([]byte(reqToken), []byte(s.Token)) != 1 {
-				http.Error(w, "Unauthorized: invalid or missing token", http.StatusUnauthorized)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="okf-mcp"`)
+				http.Error(w, "Unauthorized: invalid or missing bearer token", http.StatusUnauthorized)
 				return
 			}
 		}
 
 		handler.ServeHTTP(w, r)
 	})
+}
+
+// StartHTTP starts the server using HTTP transport (HTTP/streaming endpoint).
+func (s *Server) StartHTTP(addr string) error {
+	loopbackOnly, err := ValidateHTTPBind(addr, s.Token)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := s.StartWatcher(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: Failed to start file watcher: %v\n", err)
+	}
 
 	server := &http.Server{
-		Addr:    addr,
-		Handler: secureHandler,
+		Addr:              addr,
+		Handler:           s.httpHandler(loopbackOnly),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	return server.ListenAndServe()
@@ -387,8 +481,44 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 		return err
 	}
 
+	debounce := s.watchDebounce
+	if debounce <= 0 {
+		debounce = defaultWatchDebounce
+	}
+
+	reloadCh := make(chan struct{}, 1)
+
+	// Single background reload worker ensures at most one follow-up reload is queued
+	// while watcher.Events stays continuously drained.
 	go func() {
-		defer func() { _ = watcher.Close() }()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-reloadCh:
+				if !ok {
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				s.reloadBundle()
+			}
+		}
+	}()
+
+	go func() {
+		var (
+			timer   *time.Timer
+			timerCh <-chan time.Time
+		)
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+			_ = watcher.Close()
+			close(reloadCh)
+		}()
 		for {
 			select {
 			case <-ctx.Done():
@@ -399,8 +529,19 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 				}
 				if filepath.Ext(event.Name) == ".md" {
 					if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Remove) {
-						s.reloadBundle()
+						if timer == nil {
+							timer = time.NewTimer(debounce)
+						} else {
+							timer.Reset(debounce)
+						}
+						timerCh = timer.C
 					}
+				}
+			case <-timerCh:
+				timerCh = nil
+				select {
+				case reloadCh <- struct{}{}:
+				default:
 				}
 			case err, ok := <-watcher.Errors:
 				if !ok {
@@ -416,24 +557,33 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 
 // reloadBundle parses the bundle root directory again to load modifications.
 func (s *Server) reloadBundle() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 
 	b, err := parser.ParseBundle(context.Background(), s.bundlePath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to reload bundle: %v\n", err)
 		return
 	}
-	s.bundle = b
-	s.graph = assembly.BuildGraph(b)
-	s.rebuildSearchIndex()
+	snap := &bundleSnapshot{
+		bundle:      b,
+		graph:       assembly.BuildGraph(b),
+		searchTexts: buildSearchIndex(b),
+	}
+	if s.reloadHook != nil {
+		s.reloadHook()
+	}
+	s.snapshot.Store(snap)
 	fmt.Fprintln(os.Stderr, "Successfully reloaded OKF bundle in memory!")
 }
 
-// rebuildSearchIndex builds lowercase text caches to perform fast full-text querying.
-func (s *Server) rebuildSearchIndex() {
-	searchTexts := make(map[string]string)
-	for id, c := range s.bundle.Concepts {
+// buildSearchIndex builds lowercase text caches to perform fast full-text querying.
+func buildSearchIndex(b *bundle.Bundle) map[string]string {
+	if b == nil {
+		return make(map[string]string)
+	}
+	searchTexts := make(map[string]string, len(b.Concepts))
+	for id, c := range b.Concepts {
 		var builder strings.Builder
 		builder.WriteString(id)
 		builder.WriteByte(' ')
@@ -449,7 +599,7 @@ func (s *Server) rebuildSearchIndex() {
 
 		searchTexts[id] = strings.ToLower(builder.String())
 	}
-	s.searchTexts = searchTexts
+	return searchTexts
 }
 
 // tokenize splits a text string into lowercase alphanumeric words.
@@ -523,13 +673,12 @@ func sortedValidConceptIDs(b *bundle.Bundle) []string {
 
 // handleListConcepts returns a summary list of all available concepts in the bundle.
 func (s *Server) handleListConcepts(ctx context.Context, req *sdk.CallToolRequest, args ListConceptsArgs) (*sdk.CallToolResult, ListConceptsResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	excludeDep := args.ExcludeDeprecated != nil && *args.ExcludeDeprecated
 	list := make([]ConceptSummary, 0)
-	for _, id := range sortedValidConceptIDs(s.bundle) {
-		c := s.bundle.Concepts[id]
+	for _, id := range sortedValidConceptIDs(snap.bundle) {
+		c := snap.bundle.Concepts[id]
 		if excludeDep && c.IsDeprecated() {
 			continue
 		}
@@ -568,8 +717,7 @@ type SearchConceptsResult struct {
 
 // handleSearchConcepts executes searching and filtering based on the provided SearchConceptsArgs.
 func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequest, args SearchConceptsArgs) (*sdk.CallToolResult, SearchConceptsResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	results := make([]ConceptSummary, 0)
 	qTokens := tokenize(args.Query)
@@ -577,8 +725,8 @@ func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequ
 	filterTag := strings.ToLower(args.Tag)
 	excludeDep := args.ExcludeDeprecated != nil && *args.ExcludeDeprecated
 
-	for _, id := range sortedValidConceptIDs(s.bundle) {
-		c := s.bundle.Concepts[id]
+	for _, id := range sortedValidConceptIDs(snap.bundle) {
+		c := snap.bundle.Concepts[id]
 		if excludeDep && c.IsDeprecated() {
 			continue
 		}
@@ -602,7 +750,7 @@ func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequ
 		// Perform high-performance text search
 		if len(qTokens) > 0 {
 			matchAll := true
-			textToSearch := s.searchTexts[id]
+			textToSearch := snap.searchTexts[id]
 			for _, qTok := range qTokens {
 				if !strings.Contains(textToSearch, qTok) {
 					matchAll = false
@@ -653,10 +801,9 @@ type GetConceptResult struct {
 
 // handleGetConcept retrieves a specific OKF concept document by its unique ID.
 func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest, args GetConceptArgs) (*sdk.CallToolResult, GetConceptResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
-	c, exists := s.bundle.GetConcept(args.ID)
+	c, exists := snap.bundle.GetConcept(args.ID)
 	if !exists {
 		return nil, GetConceptResult{}, fmt.Errorf("concept %q not found", args.ID)
 	}
@@ -675,7 +822,7 @@ func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest,
 			Frontmatter:   c.Frontmatter,
 			Body:          c.Body,
 			TrustTier:     c.TrustTier(),
-			ResolvedQuery: c.ResolvedQuery(s.bundle.Path),
+			ResolvedQuery: c.ResolvedQuery(snap.bundle.Path),
 			Citations:     c.Citations,
 		}, nil
 }
@@ -704,8 +851,7 @@ const (
 
 // handleAssembleContext builds a pruned, cohesive context subset starting from a concept ID.
 func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolRequest, args AssembleContextArgs) (*sdk.CallToolResult, AssembleContextResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	opts := assembly.DefaultOptions()
 
@@ -735,7 +881,7 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 		opts.Format = *args.Format
 	}
 
-	res, err := assembly.AssembleContext(s.graph, args.ID, opts)
+	res, err := assembly.AssembleContext(snap.graph, args.ID, opts)
 	if err != nil {
 		return nil, AssembleContextResult{}, err
 	}
@@ -776,8 +922,7 @@ type ExportAgentSkillResult struct {
 
 // handleExportAgentSkill compiles the OKF bundle into an Agent Skill.
 func (s *Server) handleExportAgentSkill(ctx context.Context, req *sdk.CallToolRequest, args ExportAgentSkillArgs) (*sdk.CallToolResult, ExportAgentSkillResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	name := "okf-domain-knowledge"
 	if args.Name != nil && *args.Name != "" {
@@ -812,7 +957,7 @@ func (s *Server) handleExportAgentSkill(ctx context.Context, req *sdk.CallToolRe
 		IncludeAttestations: includeAttestations,
 	}
 
-	rendered, err := skill.ExportBundleToSkill(s.bundle, opts)
+	rendered, err := skill.ExportBundleToSkill(snap.bundle, opts)
 	if err != nil {
 		return nil, ExportAgentSkillResult{}, err
 	}
@@ -852,6 +997,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 	if askFn == nil {
 		askFn = ai.AskBundle
 	}
+	snap := s.snapshot.Load()
 
 	seed := ""
 	if args.SeedConcept != nil {
@@ -871,9 +1017,10 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 	opts := ai.AskOptions{
 		Depth:       depth,
 		SeedConcept: seed,
+		Graph:       s.graph,
 	}
 
-	res, err := askFn(ctx, b, args.Query, opts)
+	res, err := ai.AskBundle(ctx, snap.bundle, args.Query, opts)
 	if err != nil {
 		return nil, AskKnowledgeBaseResult{}, err
 	}

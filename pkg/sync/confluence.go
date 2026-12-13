@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"log"
@@ -130,18 +131,28 @@ func (c *ConfluenceConnector) Pull(ctx context.Context) ([]*bundle.Concept, erro
 	cursor := ""
 	const limit = 50
 	cql := fmt.Sprintf(`space = "%s" AND type = "page"`, c.config.SpaceKey)
-	expand := []string{"body.storage", "version"}
+	expand := []string{"body.storage", "version", "metadata.properties.okf_concept_id"}
 
 	for {
-		pageRes, _, err := c.sdk.Content.Search(ctx, cql, "", expand, cursor, limit)
+		pageRes, resp, err := c.sdk.Content.Search(ctx, cql, "", expand, cursor, limit)
 		if err != nil {
 			return nil, fmt.Errorf("confluence search failed: %w", err)
 		}
 
+		inlineProps := decodeConfluenceInlineProps(resp)
+
 		for _, page := range pageRes.Results {
-			conceptID := c.getPageConceptID(ctx, page.ID)
+			if page == nil {
+				continue
+			}
+
+			conceptID := c.state.FindConceptByExternalID(c.Name(), page.ID)
 			if conceptID == "" {
-				conceptID = c.state.FindConceptByExternalID(c.Name(), page.ID)
+				if propInfo, ok := inlineProps[page.ID]; ok && propInfo.hasProps {
+					conceptID = propInfo.conceptID
+				} else {
+					conceptID = c.getPageConceptID(ctx, page.ID)
+				}
 			}
 			if conceptID == "" {
 				continue
@@ -295,15 +306,58 @@ func extractConfluenceStorageMarkdown(storage string) string {
 	return sb.String()
 }
 
+type confluenceInlineProp struct {
+	hasProps  bool
+	conceptID string
+}
+
+func decodeConfluenceInlineProps(resp *models.ResponseScheme) map[string]confluenceInlineProp {
+	if resp == nil || resp.Bytes.Len() == 0 {
+		return nil
+	}
+	var payload struct {
+		Results []struct {
+			ID       string `json:"id"`
+			Metadata *struct {
+				Properties map[string]*struct {
+					Value interface{} `json:"value"`
+				} `json:"properties"`
+			} `json:"metadata"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal(resp.Bytes.Bytes(), &payload); err != nil {
+		return nil
+	}
+	out := make(map[string]confluenceInlineProp, len(payload.Results))
+	for _, item := range payload.Results {
+		if item.ID == "" || item.Metadata == nil || item.Metadata.Properties == nil {
+			continue
+		}
+		info := confluenceInlineProp{hasProps: true}
+		if prop, ok := item.Metadata.Properties["okf_concept_id"]; ok && prop != nil {
+			info.conceptID = extractConfluenceConceptID(prop.Value)
+		}
+		out[item.ID] = info
+	}
+	return out
+}
+
+func extractConfluenceConceptID(val interface{}) string {
+	switch v := val.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case map[string]interface{}:
+		if s, ok := v["concept_id"].(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
 func (c *ConfluenceConnector) getPageConceptID(ctx context.Context, pageID string) string {
 	prop, _, err := c.sdk.Content.Property.Get(ctx, pageID, "okf_concept_id")
 	if err != nil || prop == nil || prop.Value == nil {
 		return ""
 	}
-	if m, ok := prop.Value.(map[string]interface{}); ok {
-		if s, ok := m["concept_id"].(string); ok {
-			return strings.TrimSpace(s)
-		}
-	}
-	return ""
+	return extractConfluenceConceptID(prop.Value)
 }

@@ -37,52 +37,59 @@ runs:
   steps:
     - name: Install OKFgo CLI
       shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
       run: |
         set -e
-        VERSION="${{ inputs.version }}"
+        VERSION="$INPUT_VERSION"
         echo "Installing OKFgo CLI (${VERSION})..."
         
         if [ "$VERSION" = "latest" ] || [ -z "$VERSION" ]; then
-          curl -sSfL https://raw.githubusercontent.com/abcubed3/okf/main/install.sh | sh
+          sh "${{ github.action_path }}/install.sh"
         else
-          curl -sSfL https://raw.githubusercontent.com/abcubed3/okf/main/install.sh | sh -s -- "$VERSION"
+          sh "${{ github.action_path }}/install.sh" "$VERSION"
         fi
 
         # Locate installed okfgo binary and export to GITHUB_PATH
         if [ -x "/usr/local/bin/okf" ]; then
-          echo "/usr/local/bin" >> $GITHUB_PATH
+          echo "/usr/local/bin" >> "$GITHUB_PATH"
         elif [ -x "$HOME/.local/bin/okf" ]; then
-          echo "$HOME/.local/bin" >> $GITHUB_PATH
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
         elif [ -x "./bin/okf" ]; then
-          echo "$(pwd)/bin" >> $GITHUB_PATH
+          echo "$(pwd)/bin" >> "$GITHUB_PATH"
         fi
 
     - name: Run OKF Lint
       id: lint
       shell: bash
       working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        # INPUT_HOST: ${{ inputs.host }}
+        # INPUT_API_KEY: ${{ inputs.api-key }}
       run: |
         set -e
-        ARGS=""
-        # if [ -n "${{ inputs.host }}" ]; then
-        #   ARGS="$ARGS --host=${{ inputs.host }}"
+        ARGS=()
+        # if [ -n "$INPUT_HOST" ]; then
+        #   ARGS+=("--host=$INPUT_HOST")
         # fi
-        # if [ -n "${{ inputs.api-key }}" ]; then
-        #   ARGS="$ARGS --api-key=${{ inputs.api-key }}"
+        # if [ -n "$INPUT_API_KEY" ]; then
+        #   ARGS+=("--api-key=$INPUT_API_KEY")
         # fi
 
-        TARGET="${{ inputs.path }}"
-        echo "Running: okf lint $ARGS $TARGET"
+        TARGET="$INPUT_PATH"
+        echo "Running: okf lint ${ARGS[*]} $TARGET"
         
         # Ensure okf is in PATH or execute directly
         if command -v okf >/dev/null 2>&1; then
-          okf lint $ARGS "$TARGET"
+          okf lint "${ARGS[@]}" "$TARGET"
         elif [ -x "$HOME/.local/bin/okf" ]; then
-          $HOME/.local/bin/okf lint $ARGS "$TARGET"
+          "$HOME/.local/bin/okf" lint "${ARGS[@]}" "$TARGET"
         elif [ -x "/usr/local/bin/okf" ]; then
-          /usr/local/bin/okf lint $ARGS "$TARGET"
+          /usr/local/bin/okf lint "${ARGS[@]}" "$TARGET"
         else
-          ./bin/okf lint $ARGS "$TARGET"
+          ./bin/okf lint "${ARGS[@]}" "$TARGET"
         fi
 
-        echo "bundle-path=$TARGET" >> $GITHUB_OUTPUT
+        EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
+        printf 'bundle-path<<%s\n%s\n%s\n' "$EOF" "$TARGET" "$EOF" >> "$GITHUB_OUTPUT"
