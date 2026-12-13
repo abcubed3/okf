@@ -74,22 +74,25 @@ func TestMCPServer(t *testing.T) {
 		t.Errorf("expected 8 tools (6 model+app, 2 app-only), got %d", len(tools.Tools))
 	}
 
-	expectedModelTools := map[string]string{
-		"list_concepts":      uiExplorerURI,
-		"search_concepts":    uiExplorerURI,
-		"get_concept":        uiExplorerURI,
-		"assemble_context":   uiAssemblerURI,
-		"export_agent_skill": uiSkillURI,
-		"ask_knowledge_base": uiQAURI,
+	expectedDiscoveryUITools := map[string]string{
+		"list_concepts":   uiExplorerURI,
+		"search_concepts": uiExplorerURI,
+	}
+	expectedPlainModelTools := map[string]bool{
+		"get_concept":        true,
+		"assemble_context":   true,
+		"export_agent_skill": true,
+		"ask_knowledge_base": true,
 	}
 	expectedAppOnlyTools := map[string]bool{
 		"get_bundle_graph": true,
 		"validate_bundle":  true,
 	}
 	for _, tl := range tools.Tools {
-		expectedURI, isModelTool := expectedModelTools[tl.Name]
+		expectedURI, isDiscoveryUITool := expectedDiscoveryUITools[tl.Name]
+		isPlainModelTool := expectedPlainModelTools[tl.Name]
 		isAppOnly := expectedAppOnlyTools[tl.Name]
-		if !isModelTool && !isAppOnly {
+		if !isDiscoveryUITool && !isPlainModelTool && !isAppOnly {
 			t.Errorf("unexpected tool: %s", tl.Name)
 		}
 
@@ -110,13 +113,20 @@ func TestMCPServer(t *testing.T) {
 			t.Errorf("tool %q should be read-only", tl.Name)
 		}
 
+		if isPlainModelTool {
+			if _, hasUI := tl.Meta["ui"]; hasUI {
+				t.Errorf("tool %q should omit _meta.ui, got %#v", tl.Name, tl.Meta["ui"])
+			}
+			continue
+		}
+
 		uiMeta, ok := tl.Meta["ui"].(map[string]any)
 		if !ok {
 			t.Errorf("tool %q missing _meta.ui map", tl.Name)
 			continue
 		}
 		visRaw, _ := uiMeta["visibility"].([]any)
-		if isModelTool {
+		if isDiscoveryUITool {
 			if gotURI, _ := uiMeta["resourceUri"].(string); gotURI != expectedURI {
 				t.Errorf("tool %q _meta.ui.resourceUri = %q, want %q", tl.Name, gotURI, expectedURI)
 			}
@@ -640,5 +650,72 @@ func TestMCPServer_AskKnowledgeBase_UsesCachedGraphAndConcurrentSafe(t *testing.
 
 	for callErr := range errCh {
 		t.Errorf("concurrent handleAskKnowledgeBase failed: %v", callErr)
+	}
+}
+
+func TestMCPServer_DiscoveryOnlyUIMetadata(t *testing.T) {
+	session, _ := newTestSession(t)
+	ctx := context.Background()
+
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools failed: %v", err)
+	}
+
+	byName := make(map[string]*sdk.Tool, len(tools.Tools))
+	for _, tl := range tools.Tools {
+		byName[tl.Name] = tl
+	}
+
+	for _, name := range []string{"list_concepts", "search_concepts"} {
+		tl, ok := byName[name]
+		if !ok {
+			t.Fatalf("missing discovery tool %q", name)
+		}
+		uiMeta, ok := tl.Meta["ui"].(map[string]any)
+		if !ok {
+			t.Fatalf("discovery tool %q missing _meta.ui", name)
+		}
+		if gotURI, _ := uiMeta["resourceUri"].(string); gotURI != uiExplorerURI {
+			t.Errorf("discovery tool %q _meta.ui.resourceUri = %q, want %q", name, gotURI, uiExplorerURI)
+		}
+		visRaw, _ := uiMeta["visibility"].([]any)
+		if len(visRaw) != 2 || visRaw[0] != "model" || visRaw[1] != "app" {
+			t.Errorf("discovery tool %q _meta.ui.visibility = %v, want [model app]", name, visRaw)
+		}
+	}
+
+	if _, ok := byName["list_concepts"].Meta["com.google.antigravity/ui"].(map[string]any); !ok {
+		t.Errorf("list_concepts should preserve com.google.antigravity/ui entrypoints")
+	}
+
+	for _, name := range []string{"get_concept", "assemble_context", "export_agent_skill", "ask_knowledge_base"} {
+		tl, ok := byName[name]
+		if !ok {
+			t.Fatalf("missing model tool %q", name)
+		}
+		if tl.Meta != nil {
+			if _, hasUI := tl.Meta["ui"]; hasUI {
+				t.Errorf("tool %q should omit _meta.ui to avoid repeated UI renders, got %#v", name, tl.Meta["ui"])
+			}
+		}
+	}
+
+	for _, name := range []string{"get_bundle_graph", "validate_bundle"} {
+		tl, ok := byName[name]
+		if !ok {
+			t.Fatalf("missing app-only tool %q", name)
+		}
+		uiMeta, ok := tl.Meta["ui"].(map[string]any)
+		if !ok {
+			t.Fatalf("app-only tool %q missing _meta.ui", name)
+		}
+		visRaw, _ := uiMeta["visibility"].([]any)
+		if len(visRaw) != 1 || visRaw[0] != "app" {
+			t.Errorf("app-only tool %q _meta.ui.visibility = %v, want [app]", name, visRaw)
+		}
+		if _, hasURI := uiMeta["resourceUri"]; hasURI {
+			t.Errorf("app-only tool %q should not declare resourceUri", name)
+		}
 	}
 }

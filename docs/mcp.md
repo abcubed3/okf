@@ -65,9 +65,10 @@ Reading a concept resource for an unknown ID returns an error.
 
 ### MCP Apps Interactive UI (`io.modelcontextprotocol/ui`)
 
-When connected to an MCP Apps-capable host, `okf` advertises the `io.modelcontextprotocol/ui` server extension capability (`mimeTypes: ["text/html;profile=mcp-app"]`) and links tools to their interactive UI views via `_meta.ui`:
+When connected to an MCP Apps-capable host, `okf` advertises the `io.modelcontextprotocol/ui` server extension capability (`mimeTypes: ["text/html;profile=mcp-app"]`) and attaches `_meta.ui` only to the discovery tools so multi-step agent workflows do not render repeated iframes:
 
-- **Model-and-App Tools (`visibility: ["model", "app"]`)**: `list_concepts`, `search_concepts`, and `get_concept` point to `ui://okf/explorer`; `assemble_context` points to `ui://okf/assembler`; `ask_knowledge_base` points to `ui://okf/qa`; `export_agent_skill` points to `ui://okf/skill`.
+- **Discovery Tools with UI Metadata (`visibility: ["model", "app"]`)**: `list_concepts` and `search_concepts` point to `ui://okf/explorer` via `_meta.ui.resourceUri`.
+- **Non-Triggering Model Tools**: `get_concept`, `assemble_context`, `export_agent_skill`, and `ask_knowledge_base` omit `_meta.ui` so calling them during multi-step workflows does not launch additional UI frames. Once the interactive shell is open, its tabs still invoke these tools over `bridge.callTool`, and all four `ui://okf/*` view resources remain available.
 - **Antigravity Entrypoints (`com.google.antigravity/ui`)**: `list_concepts` also declares `_meta["com.google.antigravity/ui"].entrypoints` with `aux_pane` and `global` entrypoints (`title: "OKF Explorer"`), allowing Antigravity users to open the Knowledge Explorer directly from the side pane or sidebar.
 - **App-Only Helper Tools (`visibility: ["app"]`)**: `get_bundle_graph` (returns the bundle graph, facets, and trust/staleness signals) and `validate_bundle` (runs offline `validator.ValidateBundle` checks for the Governance tab) are hidden from the LLM's model-facing tool list and marked read-only, idempotent, non-destructive, and closed-world.
 - **Security & CSP**: Every `ui://okf/*` resource is self-contained (zero external CDNs, zero Node build steps) and declares `_meta.ui.csp` with empty `resourceDomains`, `connectDomains`, and `frameDomains` so all iframe communication runs exclusively over the `postMessage` JSON-RPC bridge. Attested Computations are inspected strictly read-only with parameter preview; queries are never executed from the UI.
