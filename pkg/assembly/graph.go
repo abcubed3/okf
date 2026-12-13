@@ -4,6 +4,7 @@ package assembly
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/internal/links"
@@ -23,6 +24,15 @@ type ConceptNode struct {
 	OutLinks []string
 	// InLinks is a list of source Concept IDs that link to this concept.
 	InLinks []string
+
+	yamlOnce        sync.Once
+	yamlFrontmatter string
+
+	xmlOnce   sync.Once
+	xmlCached string
+
+	mdOnce   sync.Once
+	mdCached string
 }
 
 // ConceptGraph represents the entire graph of concepts and their relationships.

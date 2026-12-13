@@ -26,6 +26,10 @@ const HTMLTemplate = `<!DOCTYPE html>
     <script src="https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js"
             integrity="sha256-xoB1Zy2Xbkd3OQVguqESGUhVvUQEsTZH2khVquH5Ngw="
             crossorigin="anonymous"></script>
+    <!-- DOMPurify — HTML sanitization for rendered markdown (SRI-pinned) -->
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"
+            integrity="sha256-jrQbZYgx+rF1+tm80A/LLYTg7TolpVBT1OzUREuLQ6A="
+            crossorigin="anonymous"></script>
 
     <style>
         /* ── Reset & Box Model ──────────────────────────────────── */
@@ -269,24 +273,29 @@ const HTMLTemplate = `<!DOCTYPE html>
 
         button.nav-item,
         .nav-item {
-            width: 100%;
-            background: none;
-            border: none;
-            font-family: inherit;
-            text-align: left;
             display: flex;
             align-items: center;
             gap: 6px;
+            width: 100%;
             padding: 4px 6px;
+            background: none;
+            border: none;
             border-radius: var(--radius);
             cursor: pointer;
             color: var(--muted);
+            font: inherit;
             font-size: 13px;
+            text-align: left;
             transition: background 0.1s, color 0.1s;
             user-select: none;
         }
 
         .nav-item:hover { background: var(--bg); color: var(--text); }
+
+        .nav-item:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: -2px;
+        }
 
         .nav-item.active {
             background: var(--accent-bg);
@@ -542,6 +551,11 @@ const HTMLTemplate = `<!DOCTYPE html>
             margin: 8px 0;
         }
 
+        .markdown-body pre:focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
+        }
+
         .markdown-body pre code { background: transparent; border: none; padding: 0; }
 
         .markdown-body ul, .markdown-body ol { padding-left: 22px; margin: 6px 0; }
@@ -758,7 +772,7 @@ const HTMLTemplate = `<!DOCTYPE html>
                 <option value="">All types</option>
             </select>
         </div>
-        <nav id="nav-tree" aria-label="Concepts navigation"></nav>
+        <nav id="nav-tree" aria-label="Concepts"></nav>
         <div class="sidebar-footer">
             <button class="log-btn" id="log-btn">
                 <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24"
@@ -774,7 +788,7 @@ const HTMLTemplate = `<!DOCTYPE html>
     <main class="main">
 
         <!-- Graph canvas -->
-        <div id="graph">
+        <div id="graph" role="region" aria-label="Concept relationship graph">
             <div class="graph-hint" id="graph-hint">Click a node to view details</div>
         </div>
 
@@ -850,12 +864,154 @@ const links    = bundle.links    || [];
    Helpers
 ═══════════════════════════════════════════════════════════════ */
 
-/** XSS-safe HTML encoder for user-controlled strings placed in innerHTML. */
+/** XSS-safe HTML encoder for user-controlled strings placed in HTML text or attributes. */
 function esc(s) {
     if (s == null) return '';
-    const d = document.createElement('div');
-    d.textContent = String(s);
-    return d.innerHTML;
+    return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+/** Restrict dynamic CSS class name suffixes to safe [a-z0-9_-] characters. */
+function safeClassToken(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z0-9_-]/g, '');
+}
+
+/**
+ * Allowlist URI validator for href/src attributes.
+ * Permits only http:, https:, mailto:, fragment #, or relative paths.
+ * Rejects javascript:, data:, vbscript:, protocol-relative //, control characters, and malformed schemes.
+ */
+function safeHref(uri) {
+    if (uri == null) return '';
+    var raw = String(uri).trim();
+    if (!raw) return '';
+    // Reject ASCII control characters (including tabs/newlines used to obfuscate schemes)
+    if (/[\u0000-\u001F\u007F]/.test(raw)) return '';
+    // Reject protocol-relative URLs
+    if (raw.startsWith('//')) return '';
+    // Allow fragment references
+    if (raw.startsWith('#')) return raw;
+    // Allow explicit relative paths
+    if (raw.startsWith('/') || raw.startsWith('./') || raw.startsWith('../')) return raw;
+    // Check explicit URI scheme
+    var schemeMatch = raw.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+    if (schemeMatch) {
+        var scheme = schemeMatch[1].toLowerCase();
+        if (scheme === 'http' || scheme === 'https') {
+            try {
+                var parsed = new URL(raw);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                    return raw;
+                }
+            } catch (_) {
+                return '';
+            }
+            return '';
+        }
+        if (scheme === 'mailto') {
+            return raw;
+        }
+        return '';
+    }
+    // Reject malformed schemes (any colon before the first '/', '?', or '#')
+    if (/^[^/?#]*:/.test(raw)) return '';
+    // Bare relative path (e.g. "docs/spec.pdf")
+    return raw;
+}
+
+var SANITIZE_ALLOWED_TAGS = [
+    'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'p', 'br', 'hr',
+    'strong', 'b', 'em', 'i', 'del', 's', 'u', 'sub', 'sup', 'kbd',
+    'code', 'pre', 'blockquote',
+    'ul', 'ol', 'li',
+    'a', 'img',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+    'dl', 'dt', 'dd',
+    'span', 'div', 'details', 'summary', 'input'
+];
+
+var SANITIZE_ALLOWED_ATTR = [
+    'href', 'src', 'alt', 'title', 'class', 'id',
+    'align', 'colspan', 'rowspan', 'start', 'type', 'checked', 'disabled'
+];
+
+var SANITIZE_ALLOWED_TAG_SET = new Set(SANITIZE_ALLOWED_TAGS);
+var SANITIZE_ALLOWED_ATTR_SET = new Set(SANITIZE_ALLOWED_ATTR);
+var SANITIZE_DROP_CONTENT_TAGS = new Set(['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'noscript', 'template']);
+
+/**
+ * Sanitize rendered Markdown HTML before assigning to innerHTML.
+ * Uses DOMPurify when available and enforces a strict DOMParser allowlist + safeHref check
+ * (which also serves as a fail-closed fallback if the CDN script is unavailable).
+ */
+function sanitizeHtml(dirty) {
+    if (!dirty) return '';
+    var cleaned = String(dirty);
+    if (typeof window !== 'undefined' && window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
+        cleaned = window.DOMPurify.sanitize(cleaned, {
+            ALLOWED_TAGS: SANITIZE_ALLOWED_TAGS,
+            ALLOWED_ATTR: SANITIZE_ALLOWED_ATTR,
+            ALLOW_DATA_ATTR: false,
+            FORBID_TAGS: ['iframe', 'script', 'style', 'svg', 'math', 'object', 'embed', 'form'],
+            FORBID_ATTR: ['style', 'srcdoc']
+        });
+    }
+
+    var doc = new DOMParser().parseFromString(cleaned, 'text/html');
+    function cleanNode(node) {
+        var children = Array.from(node.childNodes);
+        for (var i = 0; i < children.length; i++) {
+            var child = children[i];
+            if (child.nodeType === 1) {
+                var tag = child.tagName.toLowerCase();
+                if (!SANITIZE_ALLOWED_TAG_SET.has(tag)) {
+                    if (SANITIZE_DROP_CONTENT_TAGS.has(tag)) {
+                        child.remove();
+                    } else {
+                        cleanNode(child);
+                        while (child.firstChild) {
+                            node.insertBefore(child.firstChild, child);
+                        }
+                        child.remove();
+                    }
+                    continue;
+                }
+                if (tag === 'input' && (child.getAttribute('type') || '').toLowerCase() !== 'checkbox') {
+                    child.remove();
+                    continue;
+                }
+                var attrs = Array.from(child.attributes);
+                for (var j = 0; j < attrs.length; j++) {
+                    var attrName = attrs[j].name.toLowerCase();
+                    if (!SANITIZE_ALLOWED_ATTR_SET.has(attrName) || attrName.startsWith('on')) {
+                        child.removeAttribute(attrs[j].name);
+                        continue;
+                    }
+                    if (attrName === 'href' || attrName === 'src') {
+                        var safeVal = safeHref(attrs[j].value);
+                        if (!safeVal || (attrName === 'src' && (safeVal.startsWith('mailto:') || safeVal.startsWith('#')))) {
+                            child.removeAttribute(attrs[j].name);
+                        } else {
+                            child.setAttribute(attrName, safeVal);
+                        }
+                    }
+                }
+                if (tag === 'input') {
+                    child.setAttribute('disabled', '');
+                }
+                cleanNode(child);
+            } else if (child.nodeType === 8) {
+                child.remove();
+            }
+        }
+    }
+    cleanNode(doc.body);
+    return doc.body.innerHTML;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -1144,9 +1300,11 @@ function renderNav() {
 
         var groupTitle = document.createElement('div');
         groupTitle.className = 'nav-group-title';
-        groupTitle.innerHTML =
-            '<span class="nav-dot" style="background:' + color + '"></span>' +
-            esc(type);
+        var dot = document.createElement('span');
+        dot.className = 'nav-dot';
+        dot.style.background = color;
+        groupTitle.appendChild(dot);
+        groupTitle.appendChild(document.createTextNode(type));
         tree.appendChild(groupTitle);
 
         var ul = document.createElement('ul');
@@ -1159,11 +1317,12 @@ function renderNav() {
         sorted.forEach(function(c) {
             var li   = document.createElement('li');
             var item = document.createElement('button');
-            var isCurrent = c.id === activeId;
             item.type = 'button';
-            item.className = 'nav-item' + (isCurrent ? ' active' : '');
+            item.className = 'nav-item' + (c.id === activeId ? ' active' : '');
             item.dataset.id = c.id;
-            if (isCurrent) item.setAttribute('aria-current', 'true');
+            if (c.id === activeId) {
+                item.setAttribute('aria-current', 'page');
+            }
 
             var label = document.createElement('span');
             label.className = 'nav-item-label';
@@ -1199,6 +1358,15 @@ function renderNav() {
 /* ═══════════════════════════════════════════════════════════════
    Detail panel — concept renderer
 ═══════════════════════════════════════════════════════════════ */
+function makeCodeBlocksFocusable(container) {
+    if (!container) return;
+    container.querySelectorAll('pre').forEach(function(pre) {
+        pre.setAttribute('tabindex', '0');
+        pre.setAttribute('role', 'region');
+        pre.setAttribute('aria-label', 'Code block');
+    });
+}
+
 async function loadDetail(id) {
     activeId = id;
     var meta = concepts[id];
@@ -1222,28 +1390,45 @@ async function loadDetail(id) {
 
     // Frontmatter: resource
     var resEl = document.getElementById('detail-resource');
+    resEl.textContent = '';
     if (meta.resource) {
-        var isUrl = meta.resource.startsWith('http');
-        resEl.innerHTML = isUrl
-            ? '<a href="' + esc(meta.resource) + '" target="_blank" rel="noopener noreferrer">' + esc(meta.resource) + '</a>'
-            : esc(meta.resource);
+        var safeRes = safeHref(meta.resource);
+        if (safeRes && /^https?:/i.test(safeRes)) {
+            var resLink = document.createElement('a');
+            resLink.setAttribute('href', safeRes);
+            resLink.setAttribute('target', '_blank');
+            resLink.setAttribute('rel', 'noopener noreferrer');
+            resLink.textContent = meta.resource;
+            resEl.appendChild(resLink);
+        } else {
+            resEl.textContent = meta.resource;
+        }
     } else {
         resEl.textContent = '—';
     }
 
     // Frontmatter: tags
     var tagsEl = document.getElementById('detail-tags');
+    tagsEl.textContent = '';
     if (meta.tags && meta.tags.length) {
-        tagsEl.innerHTML = meta.tags.map(function(t) {
-            return '<span class="tag">' + esc(t) + '</span>';
-        }).join('');
+        meta.tags.forEach(function(t) {
+            var tagSpan = document.createElement('span');
+            tagSpan.className = 'tag';
+            tagSpan.textContent = String(t);
+            tagsEl.appendChild(tagSpan);
+        });
     } else {
         tagsEl.textContent = '—';
     }
 
     // Body: show loading placeholder, then fetch full concept
     var bodyEl = document.getElementById('detail-body');
-    bodyEl.innerHTML = '<span style="color:var(--muted);font-size:12px">Loading…</span>';
+    bodyEl.textContent = '';
+    var loadingSpan = document.createElement('span');
+    loadingSpan.style.color = 'var(--muted)';
+    loadingSpan.style.fontSize = '12px';
+    loadingSpan.textContent = 'Loading…';
+    bodyEl.appendChild(loadingSpan);
 
     var concept = meta;
     try {
@@ -1253,24 +1438,40 @@ async function loadDetail(id) {
 
     // OKF v0.3 Trust, Lifecycle & Computation Signals Rendering
     var trustEl = document.getElementById('detail-trust');
-    var trustHtml = '<div class="trust-section"><div class="trust-badges-row">';
+    trustEl.textContent = '';
+    var trustSection = document.createElement('div');
+    trustSection.className = 'trust-section';
+    var badgesRow = document.createElement('div');
+    badgesRow.className = 'trust-badges-row';
+    trustSection.appendChild(badgesRow);
     var hasTrustInfo = false;
 
     var statusVal = (concept.status || meta.status || '').toLowerCase();
     if (statusVal) {
         hasTrustInfo = true;
-        trustHtml += '<span class="trust-badge status-' + esc(statusVal) + '">● ' + esc(statusVal) + '</span>';
+        var statusClass = safeClassToken(statusVal);
+        var statusBadge = document.createElement('span');
+        statusBadge.className = 'trust-badge' + (statusClass ? ' status-' + statusClass : '');
+        statusBadge.textContent = '● ' + statusVal;
+        badgesRow.appendChild(statusBadge);
     }
 
     var supBy = concept.supersededBy || meta.supersededBy || '';
     if (supBy) {
         hasTrustInfo = true;
-        trustHtml += '<span class="trust-badge status-deprecated">↪ Superseded by: ' + esc(supBy) + '</span>';
+        var supBadge = document.createElement('span');
+        supBadge.className = 'trust-badge status-deprecated';
+        supBadge.textContent = '↪ Superseded by: ' + supBy;
+        badgesRow.appendChild(supBadge);
     }
 
     var tierVal = (concept.trustTier || meta.trustTier || 'unverified').toLowerCase();
     hasTrustInfo = true;
-    trustHtml += '<span class="trust-badge tier-' + esc(tierVal) + '">🛡️ ' + esc(tierVal) + '</span>';
+    var tierClass = safeClassToken(tierVal);
+    var tierBadge = document.createElement('span');
+    tierBadge.className = 'trust-badge' + (tierClass ? ' tier-' + tierClass : '');
+    tierBadge.textContent = '🛡️ ' + tierVal;
+    badgesRow.appendChild(tierBadge);
 
     var staleStr = concept.staleAfter || meta.staleAfter;
     if (staleStr) {
@@ -1278,37 +1479,61 @@ async function loadDetail(id) {
         var isStale = new Date(staleStr) <= new Date();
         var fClass = isStale ? 'freshness-stale' : 'freshness-ok';
         var fIcon = isStale ? '⚠️ Stale' : '⏳ Fresh';
-        trustHtml += '<span class="trust-badge ' + fClass + '">' + fIcon + ' (stale: ' + esc(staleStr) + ')</span>';
+        var staleBadge = document.createElement('span');
+        staleBadge.className = 'trust-badge ' + fClass;
+        staleBadge.textContent = fIcon + ' (stale: ' + staleStr + ')';
+        badgesRow.appendChild(staleBadge);
     }
-    trustHtml += '</div>';
 
     var compRuntime = concept.runtime || (concept.attestation && concept.attestation.executor) || (concept.executor && concept.executor.resource) || '';
     var compQuery = concept.sanctionedQuery || (concept.attestation && concept.attestation.query) || concept.computation || '';
     var compAttester = (concept.attester && concept.attester.resource) || (concept.attestation && concept.attestation.attester) || '';
     if (concept.attestation || concept.runtime || compQuery) {
         hasTrustInfo = true;
-        trustHtml += '<div class="attestation-card"><strong>⚡ Attested Computation</strong>';
+        var attCard = document.createElement('div');
+        attCard.className = 'attestation-card';
+        var attStrong = document.createElement('strong');
+        attStrong.textContent = '⚡ Attested Computation';
+        attCard.appendChild(attStrong);
         if (compRuntime) {
-            trustHtml += ' <span style="color:var(--muted)">(' + esc(compRuntime) + ')</span>';
+            attCard.appendChild(document.createTextNode(' '));
+            var rtSpan = document.createElement('span');
+            rtSpan.style.color = 'var(--muted)';
+            rtSpan.textContent = '(' + compRuntime + ')';
+            attCard.appendChild(rtSpan);
         }
         if (compQuery) {
-            trustHtml += '<pre><code>' + esc(compQuery) + '</code></pre>';
+            var qPre = document.createElement('pre');
+            var qCode = document.createElement('code');
+            qCode.textContent = compQuery;
+            qPre.appendChild(qCode);
+            attCard.appendChild(qPre);
         }
         if (compAttester) {
-            trustHtml += '<div style="color:var(--muted);font-size:10px;margin-top:4px">Attester: ' + esc(compAttester) + '</div>';
+            var attDiv = document.createElement('div');
+            attDiv.style.color = 'var(--muted)';
+            attDiv.style.fontSize = '10px';
+            attDiv.style.marginTop = '4px';
+            attDiv.textContent = 'Attester: ' + compAttester;
+            attCard.appendChild(attDiv);
         }
-        trustHtml += '</div>';
+        trustSection.appendChild(attCard);
     }
 
-    trustHtml += '</div>';
-    trustEl.innerHTML = hasTrustInfo ? trustHtml : '';
+    if (hasTrustInfo) {
+        trustEl.appendChild(trustSection);
+    }
 
-    // Render markdown body
+    // Render markdown body (sanitized)
     try {
-        bodyEl.innerHTML = marked.parse(concept.body || '*No content.*');
+        bodyEl.innerHTML = sanitizeHtml(marked.parse(concept.body || '*No content.*'));
     } catch (e) {
-        bodyEl.innerHTML = '<pre>' + esc(concept.body) + '</pre>';
+        bodyEl.textContent = '';
+        var fallbackPre = document.createElement('pre');
+        fallbackPre.textContent = concept.body || '';
+        bodyEl.appendChild(fallbackPre);
     }
+    makeCodeBlocksFocusable(bodyEl);
 
     // Rewrite internal markdown links to in-app navigation
     bodyEl.querySelectorAll('a[href]').forEach(function(a) {
@@ -1317,7 +1542,7 @@ async function loadDetail(id) {
         var path = href.split('#')[0].replace(/\.md$/, '');
         var resolved = resolveConceptId(path, id);
         if (resolved && concepts[resolved]) {
-            a.href = 'javascript:void(0)';
+            a.setAttribute('href', '#');
             a.classList.add('internal');
             a.addEventListener('click', (function(rid) {
                 return function(e) { e.preventDefault(); loadDetail(rid); highlightNode(rid); };
@@ -1329,19 +1554,23 @@ async function loadDetail(id) {
     var bl       = backlinksIndex[id] || [];
     var blSec    = document.getElementById('detail-backlinks');
     var blList   = document.getElementById('backlinks-list');
+    blList.textContent = '';
     if (bl.length) {
         blSec.hidden  = false;
-        blList.innerHTML = bl.map(function(fromId) {
+        bl.forEach(function(fromId) {
             var fc = concepts[fromId];
-            return '<li><a href="javascript:void(0)" data-id="' + esc(fromId) + '">' +
-                esc(fc ? (fc.title || fromId) : fromId) + '</a></li>';
-        }).join('');
-        blList.querySelectorAll('a[data-id]').forEach(function(a) {
-            a.addEventListener('click', function() {
-                var fid = a.dataset.id;
-                loadDetail(fid);
-                highlightNode(fid);
+            var li = document.createElement('li');
+            var a = document.createElement('a');
+            a.setAttribute('href', '#');
+            a.dataset.id = fromId;
+            a.textContent = fc ? (fc.title || fromId) : fromId;
+            a.addEventListener('click', function(e) {
+                e.preventDefault();
+                loadDetail(fromId);
+                highlightNode(fromId);
             });
+            li.appendChild(a);
+            blList.appendChild(li);
         });
     } else {
         blSec.hidden = true;
@@ -1349,28 +1578,61 @@ async function loadDetail(id) {
 
     // Citations
     var citEl = document.getElementById('detail-citations');
+    citEl.textContent = '';
     if (concept.citations && concept.citations.length) {
-        citEl.innerHTML =
-            '<div class="citations-section">' +
-            '<h2>Citations &amp; Sources</h2>' +
-            concept.citations.map(function(c) {
-                var isLocal = !c.uri.startsWith('http');
-                var host = c.uri;
-                try { if (!isLocal) host = new URL(c.uri).hostname; } catch(_) {}
-                var target = isLocal ? '' : ' target="_blank" rel="noopener noreferrer"';
-                return '<div class="citation-card">' +
-                    '<span class="citation-num">[' + esc(c.number) + ']</span>' +
-                    '<div>' +
-                        '<div><a href="' + esc(c.uri) + '"' + target + '>' +
-                            esc(c.title) + (isLocal ? '' : ' ↗') +
-                        '</a></div>' +
-                        '<div class="citation-host">' + esc(host) + '</div>' +
-                    '</div>' +
-                '</div>';
-            }).join('') +
-            '</div>';
-    } else {
-        citEl.innerHTML = '';
+        var citSec = document.createElement('div');
+        citSec.className = 'citations-section';
+        var citHeading = document.createElement('h2');
+        citHeading.textContent = 'Citations & Sources';
+        citSec.appendChild(citHeading);
+
+        concept.citations.forEach(function(c) {
+            var rawUri = c.uri || '';
+            var safeUri = safeHref(rawUri);
+            var isExternal = /^https?:/i.test(safeUri);
+            var host = rawUri;
+            if (isExternal) {
+                try { host = new URL(safeUri).hostname; } catch(_) {}
+            } else if (!safeUri && rawUri) {
+                host = 'Blocked unsafe URI';
+            }
+
+            var card = document.createElement('div');
+            card.className = 'citation-card';
+
+            var numSpan = document.createElement('span');
+            numSpan.className = 'citation-num';
+            numSpan.textContent = '[' + (c.number != null ? c.number : '') + ']';
+            card.appendChild(numSpan);
+
+            var infoDiv = document.createElement('div');
+            var titleDiv = document.createElement('div');
+            if (safeUri) {
+                var link = document.createElement('a');
+                link.setAttribute('href', safeUri);
+                if (isExternal) {
+                    link.setAttribute('target', '_blank');
+                    link.setAttribute('rel', 'noopener noreferrer');
+                }
+                link.textContent = (c.title || safeUri) + (isExternal ? ' ↗' : '');
+                titleDiv.appendChild(link);
+            } else {
+                var plainTitle = document.createElement('span');
+                plainTitle.textContent = c.title || rawUri;
+                titleDiv.appendChild(plainTitle);
+            }
+            infoDiv.appendChild(titleDiv);
+
+            var hostDiv = document.createElement('div');
+            hostDiv.className = 'citation-host';
+            hostDiv.textContent = host;
+            infoDiv.appendChild(hostDiv);
+
+            card.appendChild(infoDiv);
+            citSec.appendChild(card);
+        });
+
+        citEl.appendChild(citSec);
     }
 
     // Scroll detail panel to top
@@ -1378,10 +1640,13 @@ async function loadDetail(id) {
 
     // Update nav active state
     document.querySelectorAll('.nav-item').forEach(function(el) {
-        var isCurrent = el.dataset.id === id;
-        el.classList.toggle('active', isCurrent);
-        if (isCurrent) el.setAttribute('aria-current', 'true');
-        else el.removeAttribute('aria-current');
+        var isActive = el.dataset.id === id;
+        el.classList.toggle('active', isActive);
+        if (isActive) {
+            el.setAttribute('aria-current', 'page');
+        } else {
+            el.removeAttribute('aria-current');
+        }
     });
 
     // Update hash without triggering hashchange re-render
@@ -1433,11 +1698,16 @@ function showLog() {
     overlay.style.display = 'block';
     var logBody = document.getElementById('log-body');
     if (bundle.log) {
-        try { logBody.innerHTML = marked.parse(bundle.log); }
+        try { logBody.innerHTML = sanitizeHtml(marked.parse(bundle.log)); }
         catch(e) { logBody.textContent = bundle.log; }
     } else {
-        logBody.innerHTML = '<p style="color:var(--muted)">No update log available in this bundle.</p>';
+        logBody.textContent = '';
+        var emptyP = document.createElement('p');
+        emptyP.style.color = 'var(--muted)';
+        emptyP.textContent = 'No update log available in this bundle.';
+        logBody.appendChild(emptyP);
     }
+    makeCodeBlocksFocusable(logBody);
     document.getElementById('detail').scrollTop = 0;
 }
 

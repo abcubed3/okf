@@ -3,10 +3,12 @@ package ai_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/abcubed3/okf/pkg/ai"
+	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/bundle"
 )
 
@@ -326,4 +328,124 @@ func createCharacterBudgetBundle() *bundle.Bundle {
 		}
 	}
 	return b
+}
+
+func TestAskBundle_UsesPrebuiltGraph(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+
+	t.Run("skips rebuild when graph is supplied", func(t *testing.T) {
+		b := createSampleBundle()
+		// Normalize to bundle-relative paths so markdown links resolve into graph edges.
+		for id, c := range b.Concepts {
+			c.Path = id + ".md"
+		}
+		prebuilt := assembly.BuildGraph(b)
+
+		// Mutate the concept body after building the graph so a rebuild would
+		// traverse tables/users instead of attestations/mrr_query.
+		b.Concepts["metrics/mrr"].Body = "Related: [Users](../tables/users.md)"
+
+		res, err := ai.AskBundle(context.Background(), b, "How is MRR computed?", ai.AskOptions{
+			SeedConcept: "metrics/mrr",
+			Depth:       1,
+			Graph:       prebuilt,
+		})
+		if err != nil {
+			t.Fatalf("AskBundle() error = %v", err)
+		}
+
+		if !slices.Contains(res.ReferencedConcepts, "attestations/mrr_query") {
+			t.Errorf("expected pre-built graph neighbor attestations/mrr_query in ReferencedConcepts, got %v", res.ReferencedConcepts)
+		}
+		if slices.Contains(res.ReferencedConcepts, "tables/users") {
+			t.Errorf("expected mutated body link tables/users to be ignored when opts.Graph is set, got %v", res.ReferencedConcepts)
+		}
+		if len(res.Attestations) == 0 {
+			t.Errorf("expected attestation from pre-built graph neighbor, got none")
+		}
+	})
+
+	t.Run("surfaces error for mismatched graph", func(t *testing.T) {
+		b := createSampleBundle()
+		emptyGraph := &assembly.ConceptGraph{
+			Nodes: map[string]*assembly.ConceptNode{},
+		}
+
+		_, err := ai.AskBundle(context.Background(), b, "How is MRR computed?", ai.AskOptions{
+			SeedConcept: "metrics/mrr",
+			Depth:       1,
+			Graph:       emptyGraph,
+		})
+		if err == nil {
+			t.Fatal("expected error when non-nil opts.Graph lacks resolved seedID, got nil")
+		}
+		if !strings.Contains(err.Error(), "not found in graph") {
+			t.Errorf("expected 'not found in graph' error, got: %v", err)
+		}
+	})
+}
+
+func createLargeSyntheticBundle(conceptCount int) *bundle.Bundle {
+	b := bundle.NewBundle("/bench")
+	for i := 0; i < conceptCount; i++ {
+		id := fmt.Sprintf("domain/concept-%03d", i)
+		next1 := fmt.Sprintf("concept-%03d.md", (i+1)%conceptCount)
+		next2 := fmt.Sprintf("concept-%03d.md", (i+7)%conceptCount)
+		body := fmt.Sprintf(
+			"# Concept %03d\n\nOverview of concept %03d with operational metrics and schema definitions.\n\n"+
+				"- Upstream dependency: [Concept Next](%s)\n"+
+				"- Related calculation: [Concept Peer](%s)\n\n"+
+				"## Notes\n\nDetailed documentation paragraph describing lineage, ownership, and freshness SLAs.\n",
+			i, i, next1, next2,
+		)
+		b.Concepts[id] = &bundle.Concept{
+			ID:   id,
+			Path: id + ".md",
+			Frontmatter: bundle.Frontmatter{
+				Type:     "Metric",
+				Title:    fmt.Sprintf("Synthetic Metric %03d", i),
+				Desc:     fmt.Sprintf("Description for synthetic metric %03d.", i),
+				Tags:     []string{"analytics", "benchmark"},
+				Resource: fmt.Sprintf("warehouse.metric_%03d", i),
+			},
+			Body: body,
+		}
+	}
+	return b
+}
+
+func BenchmarkAskBundle(b *testing.B) {
+	b.Setenv("GEMINI_API_KEY", "")
+	bndl := createLargeSyntheticBundle(400)
+	prebuilt := assembly.BuildGraph(bndl)
+	ctx := context.Background()
+
+	b.Run("RebuildGraph", func(b *testing.B) {
+		opts := ai.AskOptions{
+			SeedConcept: "domain/concept-000",
+			Depth:       2,
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if _, err := ai.AskBundle(ctx, bndl, "synthetic metric 000", opts); err != nil {
+				b.Fatalf("AskBundle() error = %v", err)
+			}
+		}
+	})
+
+	b.Run("CachedGraph", func(b *testing.B) {
+		opts := ai.AskOptions{
+			SeedConcept: "domain/concept-000",
+			Depth:       2,
+			Graph:       prebuilt,
+		}
+		b.ReportAllocs()
+		b.ResetTimer()
+		for range b.N {
+			if _, err := ai.AskBundle(ctx, bndl, "synthetic metric 000", opts); err != nil {
+				b.Fatalf("AskBundle() error = %v", err)
+			}
+		}
+	})
 }
