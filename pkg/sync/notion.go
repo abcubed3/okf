@@ -10,7 +10,7 @@ import (
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/jomei/notionapi"
-	"go.yaml.in/yaml/v4"
+	"gopkg.in/yaml.v3"
 )
 
 const (

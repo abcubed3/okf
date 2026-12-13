@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/abcubed3/okf/pkg/internal/links"
-	"github.com/abcubed3/okf/pkg/markdown"
+	"gopkg.in/yaml.v3"
 )
 
 // ConceptResponse matches the Hub API concept structure
@@ -104,12 +104,13 @@ func PullBundle(hubURI, host, apiKey string) error {
 			Resource:    c.Resource,
 		}
 
-		body := fmt.Sprintf("# %s\n\n%s\n", c.Title, c.Description)
-		content, err := markdown.Render(fm, body)
+		yamlData, err := yaml.Marshal(fm)
 		if err != nil {
 			fmt.Printf("Failed to marshal frontmatter for concept %s: %v\n", c.ID, err)
 			continue
 		}
+
+		content := fmt.Sprintf("---\n%s---\n\n# %s\n\n%s\n", yamlData, c.Title, c.Description)
 		filePath := filepath.Join(absCacheDir, filepath.FromSlash(c.ID)+".md")
 		if !strings.HasPrefix(filePath, absCacheDir+string(os.PathSeparator)) {
 			fmt.Printf("Skipping unsafe concept path outside bundle root: %s\n", c.ID)

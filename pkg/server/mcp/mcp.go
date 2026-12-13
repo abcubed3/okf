@@ -21,7 +21,7 @@ import (
 	"github.com/abcubed3/okf/pkg/skill"
 	"github.com/fsnotify/fsnotify"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
-	"go.yaml.in/yaml/v4"
+	"gopkg.in/yaml.v3"
 )
 
 // Server wraps the MCP Server implementation and references the OKF bundle/graph.
@@ -662,20 +662,20 @@ func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest,
 	rawContent := formatRawConcept(c)
 
 	return &sdk.CallToolResult{
-		Content: []sdk.Content{
-			&sdk.TextContent{
-				Text: rawContent,
+			Content: []sdk.Content{
+				&sdk.TextContent{
+					Text: rawContent,
+				},
 			},
-		},
-	}, GetConceptResult{
-		ID:            c.ID,
-		Path:          c.Path,
-		Frontmatter:   c.Frontmatter,
-		Body:          c.Body,
-		TrustTier:     c.TrustTier(),
-		ResolvedQuery: c.ResolvedQuery(s.bundle.Path),
-		Citations:     c.Citations,
-	}, nil
+		}, GetConceptResult{
+			ID:            c.ID,
+			Path:          c.Path,
+			Frontmatter:   c.Frontmatter,
+			Body:          c.Body,
+			TrustTier:     c.TrustTier(),
+			ResolvedQuery: c.ResolvedQuery(s.bundle.Path),
+			Citations:     c.Citations,
+		}, nil
 }
 
 // AssembleContextArgs represents the parameters configuring relationship graph context building.
@@ -744,17 +744,17 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 	}
 
 	return &sdk.CallToolResult{
-		Content: []sdk.Content{
-			&sdk.TextContent{
-				Text: res.Context,
+			Content: []sdk.Content{
+				&sdk.TextContent{
+					Text: res.Context,
+				},
 			},
-		},
-	}, AssembleContextResult{
-		Context:         res.Context,
-		TotalTokens:     res.TotalTokens,
-		TotalCharacters: res.TotalCharacters,
-		Nodes:           nodes,
-	}, nil
+		}, AssembleContextResult{
+			Context:         res.Context,
+			TotalTokens:     res.TotalTokens,
+			TotalCharacters: res.TotalCharacters,
+			Nodes:           nodes,
+		}, nil
 }
 
 // ExportAgentSkillArgs defines parameters for exporting an agent skill.
@@ -880,16 +880,16 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 	}
 
 	return &sdk.CallToolResult{
-		Content: []sdk.Content{
-			&sdk.TextContent{
-				Text: res.Answer,
+			Content: []sdk.Content{
+				&sdk.TextContent{
+					Text: res.Answer,
+				},
 			},
-		},
-	}, AskKnowledgeBaseResult{
-		Query:              res.Query,
-		Answer:             res.Answer,
-		SeedConcept:        res.SeedConcept,
-		ReferencedConcepts: refConcepts,
-		Attestations:       attestations,
-	}, nil
+		}, AskKnowledgeBaseResult{
+			Query:              res.Query,
+			Answer:             res.Answer,
+			SeedConcept:        res.SeedConcept,
+			ReferencedConcepts: refConcepts,
+			Attestations:       attestations,
+		}, nil
 }

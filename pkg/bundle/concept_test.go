@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/abcubed3/okf/pkg/bundle"
-	"go.yaml.in/yaml/v4"
+	"gopkg.in/yaml.v3"
 )
 
 func TestDeriveActorTrustTier(t *testing.T) {

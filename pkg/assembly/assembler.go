@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/abcubed3/okf/pkg/bundle"
-	"go.yaml.in/yaml/v4"
+	"gopkg.in/yaml.v3"
 )
 
 // Direction defines the direction of graph traversal.
