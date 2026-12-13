@@ -189,9 +189,8 @@ func (s *Server) registerUIResources() {
 		MIMEType:    "application/json",
 		Description: "JSON representation of OKF bundle nodes, edges, facets, and trust signals",
 	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
-		s.mu.RLock()
-		payload := s.buildBundleGraphPayload(false)
-		s.mu.RUnlock()
+		snap := s.snapshot.Load()
+		payload := buildBundleGraphPayload(snap, false)
 
 		raw, err := json.Marshal(payload)
 		if err != nil {
@@ -225,16 +224,24 @@ func (s *Server) registerAppOnlyTools(commonToolAnnotation *sdk.ToolAnnotations)
 	}, s.handleValidateBundle)
 }
 
-func (s *Server) buildBundleGraphPayload(excludeDeprecated bool) GetBundleGraphResult {
+func buildBundleGraphPayload(snap *bundleSnapshot, excludeDeprecated bool) GetBundleGraphResult {
+	if snap == nil {
+		return GetBundleGraphResult{
+			Nodes: []GraphNode{},
+			Edges: []GraphEdge{},
+			Types: []string{},
+			Tags:  []string{},
+		}
+	}
 	now := time.Now()
-	ids := sortedValidConceptIDs(s.bundle)
+	ids := sortedValidConceptIDs(snap.bundle)
 	included := make(map[string]bool, len(ids))
 	nodes := make([]GraphNode, 0, len(ids))
 	typeSet := make(map[string]bool)
 	tagSet := make(map[string]bool)
 
 	for _, id := range ids {
-		c := s.bundle.Concepts[id]
+		c := snap.bundle.Concepts[id]
 		if excludeDeprecated && c.IsDeprecated() {
 			continue
 		}
@@ -267,12 +274,12 @@ func (s *Server) buildBundleGraphPayload(excludeDeprecated bool) GetBundleGraphR
 	}
 
 	edges := make([]GraphEdge, 0)
-	if s.graph != nil {
+	if snap.graph != nil {
 		for _, id := range ids {
 			if !included[id] {
 				continue
 			}
-			node, ok := s.graph.Nodes[id]
+			node, ok := snap.graph.Nodes[id]
 			if !ok || node == nil {
 				continue
 			}
@@ -299,8 +306,8 @@ func (s *Server) buildBundleGraphPayload(excludeDeprecated bool) GetBundleGraphR
 	sort.Strings(tags)
 
 	logMarkdown := ""
-	if s.bundle != nil && s.bundle.LogFiles != nil {
-		if logDoc, ok := s.bundle.LogFiles["log.md"]; ok && logDoc != nil {
+	if snap.bundle != nil && snap.bundle.LogFiles != nil {
+		if logDoc, ok := snap.bundle.LogFiles["log.md"]; ok && logDoc != nil {
 			logMarkdown = logDoc.Body
 		}
 	}
@@ -312,21 +319,20 @@ func (s *Server) buildBundleGraphPayload(excludeDeprecated bool) GetBundleGraphR
 		Tags:        tags,
 		LogMarkdown: logMarkdown,
 	}
-	if s.bundle != nil {
-		res.Title = s.bundle.Title
-		res.Description = s.bundle.Description
-		res.OKFVersion = s.bundle.OKFVersion
-		res.License = s.bundle.License
+	if snap.bundle != nil {
+		res.Title = snap.bundle.Title
+		res.Description = snap.bundle.Description
+		res.OKFVersion = snap.bundle.OKFVersion
+		res.License = snap.bundle.License
 	}
 	return res
 }
 
 func (s *Server) handleGetBundleGraph(ctx context.Context, req *sdk.CallToolRequest, args GetBundleGraphArgs) (*sdk.CallToolResult, GetBundleGraphResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	excludeDep := args.ExcludeDeprecated != nil && *args.ExcludeDeprecated
-	payload := s.buildBundleGraphPayload(excludeDep)
+	payload := buildBundleGraphPayload(snap, excludeDep)
 
 	return &sdk.CallToolResult{
 		Content: []sdk.Content{
@@ -338,10 +344,9 @@ func (s *Server) handleGetBundleGraph(ctx context.Context, req *sdk.CallToolRequ
 }
 
 func (s *Server) handleValidateBundle(ctx context.Context, req *sdk.CallToolRequest, args ValidateBundleArgs) (*sdk.CallToolResult, ValidateBundleResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
-	rawIssues := validator.ValidateBundle(s.bundle, validator.Options{})
+	rawIssues := validator.ValidateBundle(snap.bundle, validator.Options{})
 	issues := make([]ValidationIssue, 0, len(rawIssues))
 	errCount := 0
 	warnCount := 0

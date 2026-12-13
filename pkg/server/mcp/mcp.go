@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/abcubed3/okf/pkg/ai"
@@ -26,6 +27,18 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
+const defaultWatchDebounce = 150 * time.Millisecond
+
+// bundleSnapshot holds an immutable, consistent view of the parsed OKF bundle,
+// its concept relationship graph, and its precomputed lowercase search index.
+// Once stored in Server.snapshot, a bundleSnapshot and all of its fields must
+// be treated as strictly read-only.
+type bundleSnapshot struct {
+	bundle      *bundle.Bundle
+	graph       *assembly.ConceptGraph
+	searchTexts map[string]string
+}
+
 // Server wraps the MCP Server implementation and references the OKF bundle/graph.
 type Server struct {
 	// bundlePath is the absolute path to the bundle directory.
@@ -35,13 +48,14 @@ type Server struct {
 	// Token is an optional authentication token for HTTP transport.
 	Token string
 
-	mu sync.RWMutex
-	// bundle is the parsed OKF Bundle.
-	bundle *bundle.Bundle
-	// graph is the built relationship graph of all concepts.
-	graph *assembly.ConceptGraph
-	// searchTexts caches the lowercase full text for each concept to speed up searches.
-	searchTexts map[string]string
+	// snapshot holds the currently active immutable bundle snapshot for lock-free reads.
+	snapshot atomic.Pointer[bundleSnapshot]
+	// reloadMu serializes background and direct reloadBundle calls without blocking readers.
+	reloadMu sync.Mutex
+	// watchDebounce configures the debounce window for StartWatcher (defaults to defaultWatchDebounce).
+	watchDebounce time.Duration
+	// reloadHook is an optional test hook invoked inside reloadBundle before publishing the new snapshot.
+	reloadHook func()
 }
 
 // NewMCPServer parses the OKF bundle and initializes the MCP Server.
@@ -75,13 +89,16 @@ func NewMCPServer(bundlePath string) (*Server, error) {
 	)
 
 	s := &Server{
-		bundlePath: absPath,
-		sdkServer:  sdkServer,
-		bundle:     b,
-		graph:      g,
+		bundlePath:    absPath,
+		sdkServer:     sdkServer,
+		watchDebounce: defaultWatchDebounce,
 	}
+	s.snapshot.Store(&bundleSnapshot{
+		bundle:      b,
+		graph:       g,
+		searchTexts: buildSearchIndex(b),
+	})
 
-	s.rebuildSearchIndex()
 	s.registerCapabilities()
 
 	return s, nil
@@ -96,11 +113,10 @@ func (s *Server) registerCapabilities() {
 		MIMEType:    "text/markdown",
 		Description: "List of all concepts in the OKF bundle",
 	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		snap := s.snapshot.Load()
 
 		var indexBuilder strings.Builder
-		bundleTitle := s.bundle.Title
+		bundleTitle := snap.bundle.Title
 		if bundleTitle == "" {
 			bundleTitle = "OKF Bundle Index"
 		}
@@ -108,24 +124,24 @@ func (s *Server) registerCapabilities() {
 		if bundleTitle != "OKF Bundle Index" {
 			indexBuilder.WriteString("<!-- OKF Bundle Index -->\n")
 		}
-		if s.bundle.Description != "" {
-			indexBuilder.WriteString(s.bundle.Description)
+		if snap.bundle.Description != "" {
+			indexBuilder.WriteString(snap.bundle.Description)
 			indexBuilder.WriteString("\n\n")
 		}
-		if s.bundle.OKFVersion != "" || s.bundle.License != "" {
-			ver := s.bundle.OKFVersion
+		if snap.bundle.OKFVersion != "" || snap.bundle.License != "" {
+			ver := snap.bundle.OKFVersion
 			if ver == "" {
 				ver = "0.3"
 			}
 			_, _ = fmt.Fprintf(&indexBuilder, "- **OKF Version:** `%s`\n", ver)
-			if s.bundle.License != "" {
-				_, _ = fmt.Fprintf(&indexBuilder, "- **License:** `%s`\n", s.bundle.License)
+			if snap.bundle.License != "" {
+				_, _ = fmt.Fprintf(&indexBuilder, "- **License:** `%s`\n", snap.bundle.License)
 			}
 			indexBuilder.WriteString("\n")
 		}
-		ids := sortedValidConceptIDs(s.bundle)
+		ids := sortedValidConceptIDs(snap.bundle)
 		for _, id := range ids {
-			c := s.bundle.Concepts[id]
+			c := snap.bundle.Concepts[id]
 			_, _ = fmt.Fprintf(&indexBuilder, "- [%s](okf://concept/%s) (%s): %s\n", c.Frontmatter.Title, c.ID, c.Frontmatter.Type, c.Frontmatter.Desc)
 		}
 		return &sdk.ReadResourceResult{
@@ -146,12 +162,11 @@ func (s *Server) registerCapabilities() {
 		MIMEType:    "text/markdown",
 		Description: "Raw OKF concept document including frontmatter and body",
 	}, func(ctx context.Context, req *sdk.ReadResourceRequest) (*sdk.ReadResourceResult, error) {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		snap := s.snapshot.Load()
 
 		uri := req.Params.URI
 		id := strings.TrimPrefix(uri, "okf://concept/")
-		concept, exists := s.bundle.GetConcept(id)
+		concept, exists := snap.bundle.GetConcept(id)
 		if !exists {
 			return nil, fmt.Errorf("concept %q not found", id)
 		}
@@ -187,8 +202,7 @@ func (s *Server) registerCapabilities() {
 			},
 		},
 	}, func(ctx context.Context, req *sdk.GetPromptRequest) (*sdk.GetPromptResult, error) {
-		s.mu.RLock()
-		defer s.mu.RUnlock()
+		snap := s.snapshot.Load()
 
 		id, ok := req.Params.Arguments["id"]
 		if !ok || id == "" {
@@ -203,7 +217,7 @@ func (s *Server) registerCapabilities() {
 			}
 		}
 
-		res, err := assembly.AssembleContext(s.graph, id, opts)
+		res, err := assembly.AssembleContext(snap.graph, id, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -458,8 +472,44 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 		return err
 	}
 
+	debounce := s.watchDebounce
+	if debounce <= 0 {
+		debounce = defaultWatchDebounce
+	}
+
+	reloadCh := make(chan struct{}, 1)
+
+	// Single background reload worker ensures at most one follow-up reload is queued
+	// while watcher.Events stays continuously drained.
 	go func() {
-		defer func() { _ = watcher.Close() }()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case _, ok := <-reloadCh:
+				if !ok {
+					return
+				}
+				if ctx.Err() != nil {
+					return
+				}
+				s.reloadBundle()
+			}
+		}
+	}()
+
+	go func() {
+		var (
+			timer   *time.Timer
+			timerCh <-chan time.Time
+		)
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+			_ = watcher.Close()
+			close(reloadCh)
+		}()
 		for {
 			select {
 			case <-ctx.Done():
@@ -470,8 +520,19 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 				}
 				if filepath.Ext(event.Name) == ".md" {
 					if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Remove) {
-						s.reloadBundle()
+						if timer == nil {
+							timer = time.NewTimer(debounce)
+						} else {
+							timer.Reset(debounce)
+						}
+						timerCh = timer.C
 					}
+				}
+			case <-timerCh:
+				timerCh = nil
+				select {
+				case reloadCh <- struct{}{}:
+				default:
 				}
 			case err, ok := <-watcher.Errors:
 				if !ok {
@@ -487,24 +548,33 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 
 // reloadBundle parses the bundle root directory again to load modifications.
 func (s *Server) reloadBundle() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
 
 	b, err := parser.ParseBundle(context.Background(), s.bundlePath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to reload bundle: %v\n", err)
 		return
 	}
-	s.bundle = b
-	s.graph = assembly.BuildGraph(b)
-	s.rebuildSearchIndex()
+	snap := &bundleSnapshot{
+		bundle:      b,
+		graph:       assembly.BuildGraph(b),
+		searchTexts: buildSearchIndex(b),
+	}
+	if s.reloadHook != nil {
+		s.reloadHook()
+	}
+	s.snapshot.Store(snap)
 	fmt.Fprintln(os.Stderr, "Successfully reloaded OKF bundle in memory!")
 }
 
-// rebuildSearchIndex builds lowercase text caches to perform fast full-text querying.
-func (s *Server) rebuildSearchIndex() {
-	searchTexts := make(map[string]string)
-	for id, c := range s.bundle.Concepts {
+// buildSearchIndex builds lowercase text caches to perform fast full-text querying.
+func buildSearchIndex(b *bundle.Bundle) map[string]string {
+	if b == nil {
+		return make(map[string]string)
+	}
+	searchTexts := make(map[string]string, len(b.Concepts))
+	for id, c := range b.Concepts {
 		var builder strings.Builder
 		builder.WriteString(id)
 		builder.WriteByte(' ')
@@ -520,7 +590,7 @@ func (s *Server) rebuildSearchIndex() {
 
 		searchTexts[id] = strings.ToLower(builder.String())
 	}
-	s.searchTexts = searchTexts
+	return searchTexts
 }
 
 // tokenize splits a text string into lowercase alphanumeric words.
@@ -594,13 +664,12 @@ func sortedValidConceptIDs(b *bundle.Bundle) []string {
 
 // handleListConcepts returns a summary list of all available concepts in the bundle.
 func (s *Server) handleListConcepts(ctx context.Context, req *sdk.CallToolRequest, args ListConceptsArgs) (*sdk.CallToolResult, ListConceptsResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	excludeDep := args.ExcludeDeprecated != nil && *args.ExcludeDeprecated
 	list := make([]ConceptSummary, 0)
-	for _, id := range sortedValidConceptIDs(s.bundle) {
-		c := s.bundle.Concepts[id]
+	for _, id := range sortedValidConceptIDs(snap.bundle) {
+		c := snap.bundle.Concepts[id]
 		if excludeDep && c.IsDeprecated() {
 			continue
 		}
@@ -639,8 +708,7 @@ type SearchConceptsResult struct {
 
 // handleSearchConcepts executes searching and filtering based on the provided SearchConceptsArgs.
 func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequest, args SearchConceptsArgs) (*sdk.CallToolResult, SearchConceptsResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	results := make([]ConceptSummary, 0)
 	qTokens := tokenize(args.Query)
@@ -648,8 +716,8 @@ func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequ
 	filterTag := strings.ToLower(args.Tag)
 	excludeDep := args.ExcludeDeprecated != nil && *args.ExcludeDeprecated
 
-	for _, id := range sortedValidConceptIDs(s.bundle) {
-		c := s.bundle.Concepts[id]
+	for _, id := range sortedValidConceptIDs(snap.bundle) {
+		c := snap.bundle.Concepts[id]
 		if excludeDep && c.IsDeprecated() {
 			continue
 		}
@@ -673,7 +741,7 @@ func (s *Server) handleSearchConcepts(ctx context.Context, req *sdk.CallToolRequ
 		// Perform high-performance text search
 		if len(qTokens) > 0 {
 			matchAll := true
-			textToSearch := s.searchTexts[id]
+			textToSearch := snap.searchTexts[id]
 			for _, qTok := range qTokens {
 				if !strings.Contains(textToSearch, qTok) {
 					matchAll = false
@@ -724,10 +792,9 @@ type GetConceptResult struct {
 
 // handleGetConcept retrieves a specific OKF concept document by its unique ID.
 func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest, args GetConceptArgs) (*sdk.CallToolResult, GetConceptResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
-	c, exists := s.bundle.GetConcept(args.ID)
+	c, exists := snap.bundle.GetConcept(args.ID)
 	if !exists {
 		return nil, GetConceptResult{}, fmt.Errorf("concept %q not found", args.ID)
 	}
@@ -735,20 +802,20 @@ func (s *Server) handleGetConcept(ctx context.Context, req *sdk.CallToolRequest,
 	rawContent := formatRawConcept(c)
 
 	return &sdk.CallToolResult{
-		Content: []sdk.Content{
-			&sdk.TextContent{
-				Text: rawContent,
+			Content: []sdk.Content{
+				&sdk.TextContent{
+					Text: rawContent,
+				},
 			},
-		},
-	}, GetConceptResult{
-		ID:            c.ID,
-		Path:          c.Path,
-		Frontmatter:   c.Frontmatter,
-		Body:          c.Body,
-		TrustTier:     c.TrustTier(),
-		ResolvedQuery: c.ResolvedQuery(s.bundle.Path),
-		Citations:     c.Citations,
-	}, nil
+		}, GetConceptResult{
+			ID:            c.ID,
+			Path:          c.Path,
+			Frontmatter:   c.Frontmatter,
+			Body:          c.Body,
+			TrustTier:     c.TrustTier(),
+			ResolvedQuery: c.ResolvedQuery(snap.bundle.Path),
+			Citations:     c.Citations,
+		}, nil
 }
 
 // AssembleContextArgs represents the parameters configuring relationship graph context building.
@@ -775,8 +842,7 @@ const (
 
 // handleAssembleContext builds a pruned, cohesive context subset starting from a concept ID.
 func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolRequest, args AssembleContextArgs) (*sdk.CallToolResult, AssembleContextResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	opts := assembly.DefaultOptions()
 
@@ -806,7 +872,7 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 		opts.Format = *args.Format
 	}
 
-	res, err := assembly.AssembleContext(s.graph, args.ID, opts)
+	res, err := assembly.AssembleContext(snap.graph, args.ID, opts)
 	if err != nil {
 		return nil, AssembleContextResult{}, err
 	}
@@ -817,17 +883,17 @@ func (s *Server) handleAssembleContext(ctx context.Context, req *sdk.CallToolReq
 	}
 
 	return &sdk.CallToolResult{
-		Content: []sdk.Content{
-			&sdk.TextContent{
-				Text: res.Context,
+			Content: []sdk.Content{
+				&sdk.TextContent{
+					Text: res.Context,
+				},
 			},
-		},
-	}, AssembleContextResult{
-		Context:         res.Context,
-		TotalTokens:     res.TotalTokens,
-		TotalCharacters: res.TotalCharacters,
-		Nodes:           nodes,
-	}, nil
+		}, AssembleContextResult{
+			Context:         res.Context,
+			TotalTokens:     res.TotalTokens,
+			TotalCharacters: res.TotalCharacters,
+			Nodes:           nodes,
+		}, nil
 }
 
 // ExportAgentSkillArgs defines parameters for exporting an agent skill.
@@ -847,8 +913,7 @@ type ExportAgentSkillResult struct {
 
 // handleExportAgentSkill compiles the OKF bundle into an Agent Skill.
 func (s *Server) handleExportAgentSkill(ctx context.Context, req *sdk.CallToolRequest, args ExportAgentSkillArgs) (*sdk.CallToolResult, ExportAgentSkillResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	name := "okf-domain-knowledge"
 	if args.Name != nil && *args.Name != "" {
@@ -883,7 +948,7 @@ func (s *Server) handleExportAgentSkill(ctx context.Context, req *sdk.CallToolRe
 		IncludeAttestations: includeAttestations,
 	}
 
-	rendered, err := skill.ExportBundleToSkill(s.bundle, opts)
+	rendered, err := skill.ExportBundleToSkill(snap.bundle, opts)
 	if err != nil {
 		return nil, ExportAgentSkillResult{}, err
 	}
@@ -916,8 +981,7 @@ type AskKnowledgeBaseResult struct {
 
 // handleAskKnowledgeBase performs grounded Q&A over the OKF knowledge graph.
 func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRequest, args AskKnowledgeBaseArgs) (*sdk.CallToolResult, AskKnowledgeBaseResult, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snap := s.snapshot.Load()
 
 	seed := ""
 	if args.SeedConcept != nil {
@@ -939,7 +1003,7 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 		SeedConcept: seed,
 	}
 
-	res, err := ai.AskBundle(ctx, s.bundle, args.Query, opts)
+	res, err := ai.AskBundle(ctx, snap.bundle, args.Query, opts)
 	if err != nil {
 		return nil, AskKnowledgeBaseResult{}, err
 	}
@@ -954,17 +1018,17 @@ func (s *Server) handleAskKnowledgeBase(ctx context.Context, req *sdk.CallToolRe
 	}
 
 	return &sdk.CallToolResult{
-		Content: []sdk.Content{
-			&sdk.TextContent{
-				Text: res.Answer,
+			Content: []sdk.Content{
+				&sdk.TextContent{
+					Text: res.Answer,
+				},
 			},
-		},
-	}, AskKnowledgeBaseResult{
-		Query:              res.Query,
-		Answer:             res.Answer,
-		SeedConcept:        res.SeedConcept,
-		ReferencedConcepts: refConcepts,
-		Attestations:       attestations,
-		Offline:            res.Offline,
-	}, nil
+		}, AskKnowledgeBaseResult{
+			Query:              res.Query,
+			Answer:             res.Answer,
+			SeedConcept:        res.SeedConcept,
+			ReferencedConcepts: refConcepts,
+			Attestations:       attestations,
+			Offline:            res.Offline,
+		}, nil
 }
