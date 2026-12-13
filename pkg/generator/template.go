@@ -165,6 +165,14 @@ const HTMLTemplate = `<!DOCTYPE html>
             border-color: var(--accent);
         }
 
+        button.icon-btn.menu-btn {
+            display: none;
+        }
+
+        .sidebar-backdrop {
+            display: none;
+        }
+
         /* ── App Shell ──────────────────────────────────────────── */
         .app {
             display: flex;
@@ -697,9 +705,95 @@ const HTMLTemplate = `<!DOCTYPE html>
         }
 
         @media (max-width: 680px) {
-            aside { display: none; }
-            #graph { flex: 1 1 50%; }
-            #detail { flex: 0 0 50%; }
+            body {
+                height: auto;
+                min-height: 100vh;
+                overflow-y: auto;
+                overflow-x: hidden;
+            }
+
+            header {
+                flex-wrap: wrap;
+                padding: 8px 10px;
+                gap: 6px;
+            }
+
+            .bundle-name {
+                flex: 1;
+                min-width: 0;
+                max-width: none;
+            }
+
+            .header-spacer {
+                display: none;
+            }
+
+            .header-controls {
+                flex-wrap: wrap;
+                width: 100%;
+                gap: 6px;
+            }
+
+            button.icon-btn.menu-btn {
+                display: flex;
+            }
+
+            .app {
+                overflow: visible;
+            }
+
+            aside#sidebar {
+                position: fixed;
+                top: 0;
+                left: 0;
+                bottom: 0;
+                width: min(280px, 85vw);
+                max-width: 100vw;
+                z-index: 30;
+                transform: translateX(-100%);
+                visibility: hidden;
+                transition: transform 0.2s ease, visibility 0s linear 0.2s;
+                box-shadow: 2px 0 12px rgba(0, 0, 0, 0.2);
+            }
+
+            aside#sidebar.sidebar-open {
+                transform: translateX(0);
+                visibility: visible;
+                transition: transform 0.2s ease, visibility 0s linear 0s;
+            }
+
+            .sidebar-backdrop {
+                display: block;
+                position: fixed;
+                inset: 0;
+                background: rgba(15, 23, 42, 0.45);
+                z-index: 20;
+            }
+
+            .sidebar-backdrop[hidden] {
+                display: none;
+            }
+
+            .main {
+                flex-direction: column;
+                overflow: visible;
+            }
+
+            #graph {
+                flex: none;
+                width: 100%;
+                height: 42vh;
+                min-height: 240px;
+                border-right: none;
+                border-bottom: 1px solid var(--border);
+            }
+
+            #detail {
+                flex: none;
+                min-width: 0;
+                width: 100%;
+                overflow-y: visible;
+            }
         }
     </style>
 </head>
@@ -707,6 +801,14 @@ const HTMLTemplate = `<!DOCTYPE html>
 
 <!-- ── Header ─────────────────────────────────────────────────── -->
 <header>
+    <button id="menu-btn" type="button" class="icon-btn menu-btn" aria-controls="sidebar" aria-expanded="false" aria-label="Toggle navigation" title="Toggle navigation">
+        <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24"
+             fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <line x1="3" y1="6" x2="21" y2="6"/>
+            <line x1="3" y1="12" x2="21" y2="12"/>
+            <line x1="3" y1="18" x2="21" y2="18"/>
+        </svg>
+    </button>
     <div class="logo-badge">OKF</div>
     <strong class="bundle-name" id="bundle-name"></strong>
     <div class="header-spacer"></div>
@@ -737,8 +839,10 @@ const HTMLTemplate = `<!DOCTYPE html>
 <!-- ── App ────────────────────────────────────────────────────── -->
 <div class="app">
 
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
     <!-- ── Sidebar ────────────────────────────────────────────── -->
-    <aside>
+    <aside id="sidebar" aria-label="Concept navigation">
         <div class="sidebar-top">
             <div class="search-wrap">
                 <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" width="13" height="13"
@@ -1177,6 +1281,9 @@ function renderNav() {
                         highlightNode(c.id);
                     }
                 }
+                if (mobileMediaQuery.matches) {
+                    setSidebarOpen(false);
+                }
             });
 
             li.appendChild(item);
@@ -1429,7 +1536,12 @@ function showLog() {
     document.getElementById('detail').scrollTop = 0;
 }
 
-document.getElementById('log-btn').addEventListener('click', showLog);
+document.getElementById('log-btn').addEventListener('click', function() {
+    showLog();
+    if (mobileMediaQuery.matches) {
+        setSidebarOpen(false);
+    }
+});
 
 document.getElementById('close-log').addEventListener('click', function() {
     document.getElementById('log-overlay').style.display = 'none';
@@ -1462,6 +1574,56 @@ document.getElementById('theme-btn').addEventListener('click', function() {
 /* ═══════════════════════════════════════════════════════════════
    Event wiring
 ═══════════════════════════════════════════════════════════════ */
+var mobileMediaQuery = window.matchMedia('(max-width: 680px)');
+var menuBtn          = document.getElementById('menu-btn');
+var sidebarEl        = document.getElementById('sidebar');
+var sidebarBackdrop  = document.getElementById('sidebar-backdrop');
+var sidebarOpen      = false;
+
+function setSidebarOpen(isOpen, options) {
+    var opts = options || {};
+    sidebarOpen = Boolean(isOpen) && mobileMediaQuery.matches;
+    sidebarEl.classList.toggle('sidebar-open', sidebarOpen);
+    menuBtn.setAttribute('aria-expanded', sidebarOpen ? 'true' : 'false');
+    sidebarBackdrop.hidden = !sidebarOpen;
+
+    if (sidebarOpen) {
+        var searchInput = document.getElementById('search');
+        if (searchInput) searchInput.focus();
+    } else if (opts.returnFocus && menuBtn) {
+        menuBtn.focus();
+    }
+}
+
+menuBtn.addEventListener('click', function() {
+    setSidebarOpen(!sidebarOpen);
+});
+
+sidebarBackdrop.addEventListener('click', function() {
+    setSidebarOpen(false, { returnFocus: true });
+});
+
+document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape' && sidebarOpen) {
+        setSidebarOpen(false, { returnFocus: true });
+    }
+});
+
+function handleViewportChange(e) {
+    if (!e.matches && sidebarOpen) {
+        setSidebarOpen(false);
+    }
+    if (cy) {
+        cy.resize();
+    }
+}
+
+if (mobileMediaQuery.addEventListener) {
+    mobileMediaQuery.addEventListener('change', handleViewportChange);
+} else if (mobileMediaQuery.addListener) {
+    mobileMediaQuery.addListener(handleViewportChange);
+}
+
 document.getElementById('search').addEventListener('input', function(e) {
     searchQuery = e.target.value;
     renderNav();

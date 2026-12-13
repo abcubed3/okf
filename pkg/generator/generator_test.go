@@ -78,6 +78,46 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
+func TestGenerate_ResponsiveSidebarDrawerAndMobileLayout(t *testing.T) {
+	samplePath := filepath.Join("..", "..", "testdata", "bundles", "sample")
+	if _, err := os.Stat(samplePath); os.IsNotExist(err) {
+		t.Skipf("Skipping TestGenerate_ResponsiveSidebarDrawerAndMobileLayout: sample data directory %q not found", samplePath)
+	}
+
+	tempOutDir := t.TempDir()
+	if err := Generate(samplePath, tempOutDir); err != nil {
+		t.Fatalf("Generate() failed: %v", err)
+	}
+
+	contentBytes, err := os.ReadFile(filepath.Join(tempOutDir, "viz.html"))
+	if err != nil {
+		t.Fatalf("failed to read viz.html: %v", err)
+	}
+	content := string(contentBytes)
+
+	requiredSubstrings := []string{
+		`id="menu-btn"`,
+		`aria-controls="sidebar"`,
+		`aria-expanded="false"`,
+		`aria-label="Toggle navigation"`,
+		`id="sidebar"`,
+		`aria-label="Concept navigation"`,
+		`id="sidebar-backdrop"`,
+		`flex-direction: column;`,
+		`setSidebarOpen`,
+		`cy.resize()`,
+	}
+	for _, want := range requiredSubstrings {
+		if !strings.Contains(content, want) {
+			t.Errorf("expected generated viz.html to contain %q, but it did not", want)
+		}
+	}
+
+	if strings.Contains(content, "aside { display: none; }") {
+		t.Error("expected generated viz.html not to contain `aside { display: none; }`")
+	}
+}
+
 func TestExtractTitleFromMarkdown(t *testing.T) {
 	tests := []struct {
 		name     string
