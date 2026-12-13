@@ -2,7 +2,27 @@
 
 The `okf` MCP server lets compatible AI clients inspect and query an OKF bundle at runtime. It exposes read-only tools, Markdown resources, and a prompt for exploring concepts and their relationships.
 
-## Running the MCP Server
+## Quick Agent Setup
+
+Use `okf agent setup` to install the official OKF Agent Skill and merge the `okf-knowledge` MCP server entry into your client config without editing JSON by hand:
+
+```bash
+# Workspace onboarding for Claude Code and Cursor
+okf agent setup --agent claude,cursor --bundle ./okf-bundle
+
+# Global MCP registration for Claude Desktop
+okf agent setup --agent claude-desktop --bundle ./okf-bundle
+
+# Preview planned file changes without writing to disk
+okf agent setup --agent auto --bundle ./okf-bundle --dry-run
+
+# Connect to a hosted OKF Hub bundle via the remote stdio bridge
+okf agent setup --agent claude --remote --bundle acme/core
+```
+
+Existing `mcpServers` entries and unrelated keys are preserved, a `.bak` backup is written before updating existing files (disable with `--no-backup`), and malformed JSON files are never overwritten.
+
+## Running the MCP Server Manually
 
 Start the server over Standard I/O:
 

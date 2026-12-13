@@ -56,6 +56,8 @@ func Execute(args []string, version, commit, date string) error {
 		return RunSearch(cmdArgs)
 	case "skill":
 		return RunSkill(cmdArgs)
+	case "agent":
+		return RunAgent(cmdArgs)
 	case "ask":
 		return RunAsk(cmdArgs)
 	case "auth":
@@ -99,6 +101,7 @@ func printUsage() {
 	fmt.Println("  pull <uri> [flags]       Pull an OKF bundle from the Hub")
 	fmt.Println("  search [query] [flags]   Search public and private OKF bundles on the Hub")
 	fmt.Println("  skill <subcommand> [...] Manage AI Agent Skills (export bundle to SKILL.md, install official skill)")
+	fmt.Println("  agent <subcommand> [...] Configure AI coding agents (install OKF skill and register MCP server)")
 	fmt.Println("  ask \"<question>\" [flags] Ask grounded questions over the OKF knowledge graph")
 	fmt.Println("  version, -v, --version   Print version information")
 	fmt.Println("  help, -h, --help         Display help information")
