@@ -175,3 +175,153 @@ func TestGenerate_V03BundlePortalAndRootLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestGenerate_SymlinkContainment(t *testing.T) {
+	baseDir := t.TempDir()
+	outsideDir := filepath.Join(baseDir, "outside")
+	bundleDir := filepath.Join(baseDir, "bundle")
+	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundleDir, "shared"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		outsideAssetCanary   = "OUTSIDE_ASSET_CANARY_123"
+		outsideIndexCanary   = "OUTSIDE_INDEX_CANARY_456"
+		outsideLogCanary     = "OUTSIDE_LOG_CANARY_789"
+		outsideConceptCanary = "OUTSIDE_CONCEPT_CANARY_000"
+	)
+
+	outsideAsset := filepath.Join(outsideDir, "secret_asset.txt")
+	outsideIndex := filepath.Join(outsideDir, "secret_index.md")
+	outsideLog := filepath.Join(outsideDir, "secret_log.md")
+	outsideConcept := filepath.Join(outsideDir, "secret_concept.md")
+
+	if err := os.WriteFile(outsideAsset, []byte(outsideAssetCanary), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsideIndex, []byte("# "+outsideIndexCanary+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsideLog, []byte("# Log\n"+outsideLogCanary+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outsideConcept, []byte("---\ntype: Table\ntitle: Leaked\n---\n"+outsideConceptCanary+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid intra-bundle files
+	sharedAsset := filepath.Join(bundleDir, "shared", "logo.txt")
+	if err := os.WriteFile(sharedAsset, []byte("INTRA_ASSET_OK"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sharedConcept := filepath.Join(bundleDir, "shared", "real.md")
+	if err := os.WriteFile(sharedConcept, []byte("---\ntype: Table\ntitle: Real Table\n---\nReal body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Escaping symlinks
+	if err := os.Symlink(outsideAsset, filepath.Join(bundleDir, "asset.txt")); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	if err := os.Symlink(outsideIndex, filepath.Join(bundleDir, "index.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideLog, filepath.Join(bundleDir, "log.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideConcept, filepath.Join(bundleDir, "leaked.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Valid intra-bundle symlinks
+	if err := os.Symlink(filepath.Join("shared", "logo.txt"), filepath.Join(bundleDir, "linked_asset.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("shared", "real.md"), filepath.Join(bundleDir, "linked_concept.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := t.TempDir()
+	if err := Generate(bundleDir, outDir); err != nil {
+		t.Fatalf("Generate() failed: %v", err)
+	}
+
+	// Escaping static asset must NOT be copied
+	if _, err := os.Stat(filepath.Join(outDir, "asset.txt")); !os.IsNotExist(err) {
+		t.Errorf("expected escaping asset.txt not to be copied, stat err=%v", err)
+	}
+
+	// Escaping concept JSON must NOT be generated
+	if _, err := os.Stat(filepath.Join(outDir, "concepts", "leaked.json")); !os.IsNotExist(err) {
+		t.Errorf("expected escaping concepts/leaked.json not to exist, stat err=%v", err)
+	}
+
+	// viz.html must NOT contain any outside canary
+	vizBytes, err := os.ReadFile(filepath.Join(outDir, "viz.html"))
+	if err != nil {
+		t.Fatalf("read viz.html: %v", err)
+	}
+	viz := string(vizBytes)
+	for _, canary := range []string{outsideAssetCanary, outsideIndexCanary, outsideLogCanary, outsideConceptCanary} {
+		if strings.Contains(viz, canary) {
+			t.Errorf("viz.html leaked outside canary %q", canary)
+		}
+	}
+
+	// Intra-bundle symlinked asset must be copied
+	copiedAsset, err := os.ReadFile(filepath.Join(outDir, "linked_asset.txt"))
+	if err != nil {
+		t.Fatalf("expected intra-bundle linked_asset.txt to be copied: %v", err)
+	}
+	if string(copiedAsset) != "INTRA_ASSET_OK" {
+		t.Errorf("linked_asset.txt = %q, want %q", string(copiedAsset), "INTRA_ASSET_OK")
+	}
+
+	// Intra-bundle symlinked concept must be generated
+	linkedConceptBytes, err := os.ReadFile(filepath.Join(outDir, "concepts", "linked_concept.json"))
+	if err != nil {
+		t.Fatalf("expected intra-bundle concepts/linked_concept.json to exist: %v", err)
+	}
+	if !strings.Contains(string(linkedConceptBytes), "Real body") {
+		t.Errorf("linked_concept.json missing expected body: %s", string(linkedConceptBytes))
+	}
+}
+
+func TestGenerate_IntraBundleIndexAndLogSymlinks(t *testing.T) {
+	baseDir := t.TempDir()
+	bundleDir := filepath.Join(baseDir, "bundle")
+	if err := os.MkdirAll(filepath.Join(bundleDir, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "docs", "real_index.md"), []byte("---\ntitle: Intra Bundle Title\nokf_version: \"0.3\"\n---\n# Intra Index Body\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "docs", "real_log.md"), []byte("# Changelog\nINTRA_LOG_ENTRY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("docs", "real_index.md"), filepath.Join(bundleDir, "index.md")); err != nil {
+		t.Skipf("symlinks not supported: %v", err)
+	}
+	if err := os.Symlink(filepath.Join("docs", "real_log.md"), filepath.Join(bundleDir, "log.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	outDir := t.TempDir()
+	if err := Generate(bundleDir, outDir); err != nil {
+		t.Fatalf("Generate() failed: %v", err)
+	}
+
+	vizBytes, err := os.ReadFile(filepath.Join(outDir, "viz.html"))
+	if err != nil {
+		t.Fatalf("read viz.html: %v", err)
+	}
+	viz := string(vizBytes)
+	for _, want := range []string{"Intra Bundle Title", "Intra Index Body", "INTRA_LOG_ENTRY"} {
+		if !strings.Contains(viz, want) {
+			t.Errorf("expected viz.html to contain %q", want)
+		}
+	}
+}
