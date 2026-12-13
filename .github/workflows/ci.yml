@@ -35,6 +35,9 @@ jobs:
       - name: Run Tests
         run: task test
 
+      - name: Test Installer
+        run: sh ./scripts/test_install.sh
+
       - name: Run Build
         run: task build
 

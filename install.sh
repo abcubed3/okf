@@ -68,6 +68,7 @@ echo "Downloading OKF-go ${TAG} for ${OS}/${ARCH}..."
 
 TARBALL="${BINARY}_${VERSION}_${OS}_${ARCH}.${EXT}"
 URL="https://github.com/${OWNER}/${REPO}/releases/download/${TAG}/${TARBALL}"
+CHECKSUMS_URL="https://github.com/${OWNER}/${REPO}/releases/download/${TAG}/checksums.txt"
 
 # Create temporary directory
 TMP_DIR=$(mktemp -d)
@@ -76,15 +77,63 @@ clean_up() {
 }
 trap clean_up EXIT INT TERM
 
-# Download archive
-if command -v curl >/dev/null 2>&1; then
-  curl -sSfL -o "${TMP_DIR}/${TARBALL}" "${URL}"
-elif command -v wget >/dev/null 2>&1; then
-  wget -q -O "${TMP_DIR}/${TARBALL}" "${URL}"
-else
-  echo "Error: Neither curl nor wget was found on the system."
+download_file() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -sSfL -o "$2" "$1"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$2" "$1"
+  else
+    echo "Error: Neither curl nor wget was found on the system." >&2
+    exit 1
+  fi
+}
+
+# Download archive and release checksums
+download_file "${URL}" "${TMP_DIR}/${TARBALL}"
+download_file "${CHECKSUMS_URL}" "${TMP_DIR}/checksums.txt"
+
+# Verify SHA-256 checksum before extracting
+EXPECTED_SHA256=$(awk -v target="${TARBALL}" '
+  {
+    sub(/\r$/, "")
+    file = $2
+    sub(/^\*/, "", file)
+    if (file == target) {
+      print tolower($1)
+      exit
+    }
+  }
+' "${TMP_DIR}/checksums.txt")
+
+if [ -z "${EXPECTED_SHA256}" ]; then
+  echo "Error: No checksum entry found for ${TARBALL} in checksums.txt." >&2
   exit 1
 fi
+
+if ! printf '%s\n' "${EXPECTED_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then
+  echo "Error: Invalid SHA-256 checksum format for ${TARBALL} in checksums.txt." >&2
+  exit 1
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL_SHA256=$(sha256sum "${TMP_DIR}/${TARBALL}" | awk '{print tolower($1)}')
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL_SHA256=$(shasum -a 256 "${TMP_DIR}/${TARBALL}" | awk '{print tolower($1)}')
+elif command -v openssl >/dev/null 2>&1; then
+  ACTUAL_SHA256=$(openssl dgst -sha256 "${TMP_DIR}/${TARBALL}" | awk '{print tolower($NF)}')
+else
+  echo "Error: No SHA-256 verification tool found (tried sha256sum, shasum, openssl)." >&2
+  exit 1
+fi
+
+if [ -z "${ACTUAL_SHA256}" ] || [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+  echo "Error: Checksum verification failed for ${TARBALL}." >&2
+  echo "  Expected: ${EXPECTED_SHA256}" >&2
+  echo "  Actual:   ${ACTUAL_SHA256}" >&2
+  exit 1
+fi
+
+echo "Verified SHA-256 checksum for ${TARBALL}."
 
 # Extract binary
 tar -xf "${TMP_DIR}/${TARBALL}" -C "${TMP_DIR}" "${BINARY_EXE}"
@@ -97,6 +146,7 @@ tar -xf "${TMP_DIR}/${TARBALL}" -C "${TMP_DIR}" "${BINARY_EXE}"
 # 4. ./bin in current directory
 if [ -n "${INSTALL_DIR}" ]; then
   TARGET_DIR="${INSTALL_DIR}"
+  mkdir -p "${TARGET_DIR}"
 elif [ "${OS}" != "windows" ] && [ -w "/usr/local/bin" ]; then
   TARGET_DIR="/usr/local/bin"
 elif [ -d "${HOME}/.local/bin" ] && [ -w "${HOME}/.local/bin" ]; then
