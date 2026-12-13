@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -103,9 +104,21 @@ func (e *Engine) Start(daemon bool, interval int) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var closers []io.Closer
+	defer func() {
+		for _, cl := range closers {
+			if err := cl.Close(); err != nil {
+				log.Printf("Warning: failed to close connector: %v", err)
+			}
+		}
+	}()
+
 	for _, c := range e.connectors {
 		if err := c.Initialize(ctx, e.config); err != nil {
 			return fmt.Errorf("failed to initialize configured connector %s: %w", c.Name(), err)
+		}
+		if cl, ok := c.(io.Closer); ok {
+			closers = append(closers, cl)
 		}
 	}
 
