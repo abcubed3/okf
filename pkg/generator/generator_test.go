@@ -55,6 +55,16 @@ func TestGenerate(t *testing.T) {
 		`<!-- Schema.org JSON-LD Graph Bridge -->`,
 		`"Dataset"`,
 		`"TechArticle"`,
+		`<nav id="nav-tree" aria-label="Concepts"></nav>`,
+		`<div id="graph" role="region" aria-label="Concept relationship graph">`,
+		`var item = document.createElement('button');`,
+		`item.type = 'button';`,
+		`aria-current`,
+		`function makeCodeBlocksFocusable(container)`,
+		`makeCodeBlocksFocusable(bodyEl);`,
+		`makeCodeBlocksFocusable(logBody);`,
+		`.nav-item:focus-visible`,
+		`.markdown-body pre:focus-visible`,
 	}
 
 	for _, expected := range expectedSubstrings {
@@ -154,6 +164,13 @@ func TestGenerate_V03BundlePortalAndRootLinks(t *testing.T) {
 		`"okfVersion":"0.3"`,
 		`"license":"Apache-2.0"`,
 		`if (path.charAt(0) === '/')`,
+		`<nav id="nav-tree" aria-label="Concepts"></nav>`,
+		`<div id="graph" role="region" aria-label="Concept relationship graph">`,
+		`var item = document.createElement('button');`,
+		`aria-current`,
+		`makeCodeBlocksFocusable`,
+		`.nav-item:focus-visible`,
+		`.markdown-body pre:focus-visible`,
 	} {
 		if !strings.Contains(viz, want) {
 			t.Errorf("expected viz.html to contain %q", want)
