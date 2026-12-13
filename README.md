@@ -95,9 +95,13 @@ okf skill export --bundle ./knowledge --output .agents/skills/domain/SKILL.md --
 okf ask "Which tables store active customer subscriptions?" --bundle ./knowledge
 ```
 
-**4. Build an interactive HTML documentation portal:**
+**4. Preview or build an interactive HTML documentation portal:**
 
 ```bash
+# Preview locally with live reload (opens http://127.0.0.1:8080/)
+okf doc serve --bundle ./knowledge
+
+# Or build static HTML files for hosting
 okf doc --bundle ./knowledge --output ./portal
 ```
 
@@ -272,7 +276,7 @@ Run `okf <command> --help` for full flag details.
 | `okf mcp`                                           | Start the Model Context Protocol server over `stdio` or `http`                   |
 | `okf skill <install\|export>`                       | Install the official OKF agent skill or compile a bundle into `SKILL.md`         |
 | `okf ask "<question>"`                              | Answer questions grounded in verified bundle concepts using Gemini               |
-| `okf doc`                                           | Compile a bundle into a searchable static HTML portal with link graphs           |
+| `okf doc [serve]`                                   | Compile a bundle into a static HTML portal or preview locally with live reload   |
 | `okf lsp`                                           | Run the Language Server Protocol daemon for real-time IDE diagnostics            |
 | `okf export <jsonld\|skill>`                        | Export a bundle to Schema.org JSON-LD or Agent Skill format                      |
 | `okf diff <a> <b>` / `merge`                        | Compare two bundles for drift or merge them (`union`, `ours`, `theirs`)          |
