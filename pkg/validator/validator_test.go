@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/parser"
+	"github.com/yuin/goldmark/text"
 )
 
 func TestValidateBundle(t *testing.T) {
@@ -211,6 +213,178 @@ func TestValidateBundle_IndexFileOutboundLinks(t *testing.T) {
 	}
 }
 
+func TestExtractLinksFromAST_LightweightParsing(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{
+			name: "body without brackets skips parsing",
+			body: "# Overview\n\nContact data-team@example.com or visit https://example.com/docs.\n\n| Col A | Col B |\n| --- | --- |\n| val1 | val2 |\n",
+			want: nil,
+		},
+		{
+			name: "gfm pipe table links extracted under plain commonmark",
+			body: "| Related | Link |\n| --- | --- |\n| Computation | [Comp](../computations/rev.md) |\n| Metric | [MRR](mrr.md) |\n",
+			want: []string{"../computations/rev.md", "mrr.md"},
+		},
+		{
+			name: "task list and strikethrough links extracted",
+			body: "- [x] Updated [Users](tables/users.md)\n- ~~Old [Legacy](tables/legacy.md)~~\n",
+			want: []string{"tables/users.md", "tables/legacy.md"},
+		},
+		{
+			name: "footnote definitions not treated as link references",
+			body: "Defined by policy.[^rev-policy]\n\nSee [Metric](metrics/rev.md).\n\n[^rev-policy]: Policy\n",
+			want: []string{"metrics/rev.md"},
+		},
+		{
+			name: "links inside code fences and inline code ignored",
+			body: "Inline `[ignored](inline.md)` and real [Valid](valid.md).\n\n```markdown\n[Fenced](fenced.md)\n```\n\n~~~md\n[Tilde](tilde.md)\n~~~\n",
+			want: []string{"valid.md"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := extractLinksFromAST(tc.body)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("extractLinksFromAST() = %#v, want %#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateLogFile_SinglePassHeadingsAndLinks(t *testing.T) {
+	b := bundle.NewBundle("/fake/path")
+	b.Concepts["valid"] = &bundle.Concept{
+		ID:   "valid",
+		Path: "valid.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Metric",
+			Title: "Valid",
+			Desc:  "Valid concept.",
+		},
+		Body: "Valid concept body.",
+	}
+
+	lg := &bundle.Concept{
+		ID:   "log",
+		Path: "log.md",
+		Body: strings.Join([]string{
+			"# Change Log",
+			"",
+			"## 2026-11-20",
+			"",
+			"- Updated [Valid](valid.md) and [Broken Body](missing-body.md).[^log-src]",
+			"",
+			"```markdown",
+			"[Ignored Code Link](ignored.md)",
+			"```",
+			"",
+			"## 2026-11-19 [Release](missing-heading.md)",
+			"",
+			"- Link inside heading should still be validated.",
+			"",
+			"## 2026-11-25",
+			"",
+			"- Out-of-order heading.",
+			"",
+			"[^log-src]: Changelog Source",
+		}, "\n"),
+	}
+	b.LogFiles["log.md"] = lg
+
+	issues := ValidateBundle(b, Options{})
+
+	expectedSubstrings := []string{
+		"log.md date heading '## 2026-11-19 [Release](missing-heading.md)' should use ISO 8601 YYYY-MM-DD format",
+		"log.md date heading '## 2026-11-25' should be in reverse chronological order (appears after '## 2026-11-20')",
+		"broken link: target concept 'missing-body' (resolved from 'missing-body.md') does not exist",
+		"broken link: target concept 'missing-heading' (resolved from 'missing-heading.md') does not exist",
+	}
+
+	if len(issues) != len(expectedSubstrings) {
+		t.Fatalf("expected %d issues, got %d: %+v", len(expectedSubstrings), len(issues), issues)
+	}
+	for _, want := range expectedSubstrings {
+		found := false
+		for _, iss := range issues {
+			if iss.Path == "log.md" && iss.Severity == SeverityWarning && iss.Message == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("missing expected warning %q in %+v", want, issues)
+		}
+	}
+}
+
+func TestExtractLinksFromAST_ZeroAllocsFastPath(t *testing.T) {
+	body := "# Monthly Active Users\n\nContact analytics@example.com or visit https://example.com/metrics.\n\n| Segment | Definition |\n| --- | --- |\n| Core | Active within 30 days |\n"
+	allocs := testing.AllocsPerRun(100, func() {
+		if targets := extractLinksFromAST(body); targets != nil {
+			t.Fatalf("expected nil targets for link-free body, got %v", targets)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("expected 0 allocations for link-free body fast path, got %.2f allocs/run", allocs)
+	}
+}
+
+func TestValidateLogFile_SinglePassAllocRegression(t *testing.T) {
+	b := bundle.NewBundle("/fake/path")
+	var logLines []string
+	logLines = append(logLines, "# Change Log", "")
+	for i := 20; i >= 1; i-- {
+		id := fmt.Sprintf("concept-%d", i)
+		b.Concepts[id] = &bundle.Concept{
+			ID:   id,
+			Path: fmt.Sprintf("%s.md", id),
+			Frontmatter: bundle.Frontmatter{
+				Type:  "Metric",
+				Title: id,
+				Desc:  id,
+			},
+			Body: "Plain body without links.",
+		}
+		logLines = append(logLines,
+			fmt.Sprintf("## 2026-11-%02d", i),
+			"",
+			fmt.Sprintf("- Updated [%s](%s.md).", id, id),
+			"",
+		)
+	}
+	body := strings.Join(logLines, "\n")
+	lg := &bundle.Concept{
+		ID:   "log",
+		Path: "log.md",
+		Body: body,
+	}
+	b.LogFiles["log.md"] = lg
+	roots := resolveBundleRoots(b)
+	rcache := make(remoteCache)
+
+	singleParseAllocs := testing.AllocsPerRun(50, func() {
+		src := []byte(body)
+		_ = markdownForBody(body).Parser().Parse(text.NewReader(src))
+	})
+	validateAllocs := testing.AllocsPerRun(50, func() {
+		issues := validateLogFileWithRoots("log.md", lg, b, Options{}, rcache, roots)
+		if len(issues) != 0 {
+			t.Fatalf("expected 0 issues, got %+v", issues)
+		}
+	})
+
+	// Single-pass validation should stay well below the 2x allocation cost of double-parsing log.md.
+	if validateAllocs >= singleParseAllocs*1.6 {
+		t.Errorf("validateLogFileWithRoots allocated %.1f allocs/run vs %.1f for a single parse (expected single-pass < %.1f)",
+			validateAllocs, singleParseAllocs, singleParseAllocs*1.6)
+	}
+}
+
 func BenchmarkValidateBundle(b *testing.B) {
 	bundleObj := bundle.NewBundle("/fake/path")
 	for i := 0; i < 100; i++ {
@@ -225,6 +399,61 @@ func BenchmarkValidateBundle(b *testing.B) {
 			},
 			Body: fmt.Sprintf("This is body %d linking to [concept-%d](concept-%d.md)", i, (i+1)%100, (i+1)%100),
 		}
+	}
+
+	for b.Loop() {
+		_ = ValidateBundle(bundleObj, Options{})
+	}
+}
+
+func BenchmarkValidateBundle_LinkFree(b *testing.B) {
+	bundleObj := bundle.NewBundle("/fake/path")
+	for i := 0; i < 100; i++ {
+		id := fmt.Sprintf("concept-%d", i)
+		bundleObj.Concepts[id] = &bundle.Concept{
+			ID:   id,
+			Path: fmt.Sprintf("concept-%d.md", i),
+			Frontmatter: bundle.Frontmatter{
+				Type:  "Metric",
+				Title: fmt.Sprintf("Metric %d", i),
+				Desc:  fmt.Sprintf("Metric description %d", i),
+			},
+			Body: fmt.Sprintf("# Metric %d\n\nOwned by owner-%d@example.com. See https://example.com/metrics/%d for details.\n\n| Column | Type |\n| --- | --- |\n| id | STRING |\n", i, i, i),
+		}
+	}
+
+	for b.Loop() {
+		_ = ValidateBundle(bundleObj, Options{})
+	}
+}
+
+func BenchmarkValidateBundle_LogFiles(b *testing.B) {
+	bundleObj := bundle.NewBundle("/fake/path")
+	var logLines []string
+	logLines = append(logLines, "# Change Log", "")
+	for i := 0; i < 25; i++ {
+		id := fmt.Sprintf("concept-%d", i)
+		bundleObj.Concepts[id] = &bundle.Concept{
+			ID:   id,
+			Path: fmt.Sprintf("concept-%d.md", i),
+			Frontmatter: bundle.Frontmatter{
+				Type:  "Metric",
+				Title: fmt.Sprintf("Metric %d", i),
+				Desc:  fmt.Sprintf("Metric description %d", i),
+			},
+			Body: fmt.Sprintf("Plain metric description %d without markdown links.", i),
+		}
+		logLines = append(logLines,
+			fmt.Sprintf("## 2026-11-%02d", 25-i),
+			"",
+			fmt.Sprintf("- Updated [Metric %d](concept-%d.md).", i, i),
+			"",
+		)
+	}
+	bundleObj.LogFiles["log.md"] = &bundle.Concept{
+		ID:   "log",
+		Path: "log.md",
+		Body: strings.Join(logLines, "\n"),
 	}
 
 	for b.Loop() {
