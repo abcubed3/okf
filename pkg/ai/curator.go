@@ -7,9 +7,8 @@ import (
 	"os"
 
 	"github.com/abcubed3/okf/pkg/bundle"
-	"github.com/google/generative-ai-go/genai"
 	"golang.org/x/sync/errgroup"
-	"google.golang.org/api/option"
+	"google.golang.org/genai"
 )
 
 // CurateOptions contains settings for AI curation.
@@ -39,11 +38,13 @@ func CurateConcepts(ctx context.Context, concepts []*bundle.Concept, opts Curate
 		modelName = "gemini-2.5-flash"
 	}
 
-	client, err := genai.NewClient(ctx, option.WithAPIKey(apiKey))
+	client, err := genai.NewClient(ctx, &genai.ClientConfig{
+		APIKey:  apiKey,
+		Backend: genai.BackendGeminiAPI,
+	})
 	if err != nil {
 		return fmt.Errorf("failed to create Gemini client: %w", err)
 	}
-	defer client.Close()
 
 	var g errgroup.Group
 	g.SetLimit(5) // Limit concurrency to respect typical rate limits
@@ -52,21 +53,22 @@ func CurateConcepts(ctx context.Context, concepts []*bundle.Concept, opts Curate
 		c := concepts[i] // Use pointer reference
 
 		g.Go(func() error {
-			model := client.GenerativeModel(modelName)
-			model.ResponseMIMEType = "application/json"
-			model.ResponseSchema = &genai.Schema{
-				Type: genai.TypeObject,
-				Properties: map[string]*genai.Schema{
-					"description": {
-						Type:        genai.TypeString,
-						Description: "A business-friendly description (1-2 sentences) of the concept.",
+			config := &genai.GenerateContentConfig{
+				ResponseMIMEType: "application/json",
+				ResponseSchema: &genai.Schema{
+					Type: genai.TypeObject,
+					Properties: map[string]*genai.Schema{
+						"description": {
+							Type:        genai.TypeString,
+							Description: "A business-friendly description (1-2 sentences) of the concept.",
+						},
+						"body": {
+							Type:        genai.TypeString,
+							Description: "A detailed markdown body explaining the schema structure and potential use cases. MUST BE VALID MARKDOWN.",
+						},
 					},
-					"body": {
-						Type:        genai.TypeString,
-						Description: "A detailed markdown body explaining the schema structure and potential use cases. MUST BE VALID MARKDOWN.",
-					},
+					Required: []string{"description", "body"},
 				},
-				Required: []string{"description", "body"},
 			}
 
 			prompt := fmt.Sprintf(
@@ -74,26 +76,26 @@ func CurateConcepts(ctx context.Context, concepts []*bundle.Concept, opts Curate
 				c.Frontmatter.Title, c.Frontmatter.Desc, c.Body,
 			)
 
-			resp, err := model.GenerateContent(ctx, genai.Text(prompt))
+			resp, err := client.Models.GenerateContent(ctx, modelName, genai.Text(prompt), config)
 			if err != nil {
 				return fmt.Errorf("failed to generate content for concept %q: %w", c.ID, err)
 			}
 
-			if len(resp.Candidates) == 0 || len(resp.Candidates[0].Content.Parts) == 0 {
+			if resp == nil || len(resp.Candidates) == 0 || resp.Candidates[0].Content == nil || len(resp.Candidates[0].Content.Parts) == 0 {
 				return fmt.Errorf("empty response from Gemini for concept %q", c.ID)
 			}
 
-			part := resp.Candidates[0].Content.Parts[0]
-			if txtPart, ok := part.(genai.Text); ok {
-				var parsed curationResponse
-				if err := json.Unmarshal([]byte(txtPart), &parsed); err != nil {
-					return fmt.Errorf("failed to parse structured JSON output for concept %q: %w", c.ID, err)
-				}
-				c.Frontmatter.Desc = parsed.Description
-				c.Body = parsed.Body
-			} else {
-				return fmt.Errorf("unexpected response part type for concept %q", c.ID)
+			txt := resp.Text()
+			if txt == "" {
+				return fmt.Errorf("unexpected empty text response for concept %q", c.ID)
 			}
+
+			var parsed curationResponse
+			if err := json.Unmarshal([]byte(txt), &parsed); err != nil {
+				return fmt.Errorf("failed to parse structured JSON output for concept %q: %w", c.ID, err)
+			}
+			c.Frontmatter.Desc = parsed.Description
+			c.Body = parsed.Body
 
 			return nil
 		})
