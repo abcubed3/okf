@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"io"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/abcubed3/okf/pkg/bundle"
 )
 
 func TestRunHarvest_NoType(t *testing.T) {
@@ -315,5 +318,203 @@ message User {
 	}
 	if !strings.Contains(stdout, "1 overwritten") {
 		t.Errorf("expected overwrite count in proto --force output:\n%s", stdout)
+	}
+}
+
+type stubHarvester struct {
+	concepts []*bundle.Concept
+	err      error
+	gotCtx   context.Context
+}
+
+func (s *stubHarvester) Harvest(ctx context.Context) ([]*bundle.Concept, error) {
+	s.gotCtx = ctx
+	if s.err != nil {
+		return nil, s.err
+	}
+	return s.concepts, nil
+}
+
+func TestRegisterCommonHarvestFlags_DefaultsAndParsing(t *testing.T) {
+	fs := flag.NewFlagSet("harvest test", flag.ContinueOnError)
+	cfg := registerCommonHarvestFlags(fs)
+
+	if err := fs.Parse([]string{}); err != nil {
+		t.Fatalf("unexpected parse error for empty args: %v", err)
+	}
+	if cfg.output != "concepts" {
+		t.Errorf("expected default output 'concepts', got %q", cfg.output)
+	}
+	if cfg.aiEnrich {
+		t.Errorf("expected default aiEnrich false, got true")
+	}
+	if cfg.aiModel != "gemini-2.5-flash" {
+		t.Errorf("expected default model 'gemini-2.5-flash', got %q", cfg.aiModel)
+	}
+	if cfg.apiKey != "" {
+		t.Errorf("expected default apiKey '', got %q", cfg.apiKey)
+	}
+	if cfg.dryRun {
+		t.Errorf("expected default dryRun false, got true")
+	}
+	if cfg.force {
+		t.Errorf("expected default force false, got true")
+	}
+
+	for _, name := range []string{"output", "ai-enrich", "model", "api-key", "dry-run", "force"} {
+		if fs.Lookup(name) == nil {
+			t.Errorf("expected flag %q to be registered", name)
+		}
+	}
+
+	fs2 := flag.NewFlagSet("harvest test custom", flag.ContinueOnError)
+	cfg2 := registerCommonHarvestFlags(fs2)
+	args := []string{
+		"--output", "/tmp/out",
+		"--ai-enrich",
+		"--model", "gemini-2.5-pro",
+		"--api-key", "secret-key",
+		"--dry-run",
+		"--force",
+	}
+	if err := fs2.Parse(args); err != nil {
+		t.Fatalf("unexpected parse error for custom args: %v", err)
+	}
+	if cfg2.output != "/tmp/out" || !cfg2.aiEnrich || cfg2.aiModel != "gemini-2.5-pro" || cfg2.apiKey != "secret-key" || !cfg2.dryRun || !cfg2.force {
+		t.Errorf("unexpected parsed flags: %+v", *cfg2)
+	}
+}
+
+func TestExecuteHarvestPipeline_Success(t *testing.T) {
+	outDir := t.TempDir()
+	stub := &stubHarvester{
+		concepts: []*bundle.Concept{
+			{
+				ID:   "users",
+				Path: "tables/users.md",
+				Frontmatter: bundle.Frontmatter{
+					Title: "Users",
+					Type:  "Table",
+					Desc:  "User records",
+				},
+				Body: "# Users\n",
+			},
+		},
+	}
+
+	type ctxKey struct{}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "sentinel")
+
+	var err error
+	stdout, _ := captureOutput(t, func() {
+		err = executeHarvestPipeline(ctx, stub, harvestCommonFlags{output: outDir}, "database", "database table")
+	})
+	if err != nil {
+		t.Fatalf("expected nil error, got %v", err)
+	}
+	if stub.gotCtx != ctx {
+		t.Errorf("expected context to be forwarded to Harvest")
+	}
+	if !strings.Contains(stdout, "Successfully harvested 1 database table concepts into") {
+		t.Errorf("expected success summary in stdout, got:\n%s", stdout)
+	}
+
+	writtenPath := filepath.Join(outDir, "tables", "users.md")
+	data, readErr := os.ReadFile(writtenPath)
+	if readErr != nil {
+		t.Fatalf("expected concept file to be written at %q: %v", writtenPath, readErr)
+	}
+	if !strings.Contains(string(data), "# Users") {
+		t.Errorf("expected written concept body to contain '# Users', got:\n%s", string(data))
+	}
+}
+
+func TestExecuteHarvestPipeline_HarvestError(t *testing.T) {
+	sentinel := errors.New("connection refused")
+	stub := &stubHarvester{err: sentinel}
+
+	err := executeHarvestPipeline(context.Background(), stub, harvestCommonFlags{output: t.TempDir()}, "database", "database table")
+	if err == nil {
+		t.Fatalf("expected error, got nil")
+	}
+	if !errors.Is(err, sentinel) {
+		t.Errorf("expected error to wrap %v, got %v", sentinel, err)
+	}
+	if !strings.Contains(err.Error(), "harvesting database failed:") {
+		t.Errorf("expected error to contain label prefix, got %q", err.Error())
+	}
+}
+
+func TestExecuteHarvestPipeline_WriteError(t *testing.T) {
+	stub := &stubHarvester{
+		concepts: []*bundle.Concept{
+			{
+				ID:   "escape",
+				Path: "../escape.md",
+				Frontmatter: bundle.Frontmatter{
+					Title: "Escape",
+				},
+				Body: "bad path",
+			},
+		},
+	}
+
+	err := executeHarvestPipeline(context.Background(), stub, harvestCommonFlags{output: t.TempDir()}, "OpenAPI spec", "API Endpoint")
+	if err == nil {
+		t.Fatalf("expected write error, got nil")
+	}
+	if !strings.Contains(err.Error(), "failed to write concepts:") {
+		t.Errorf("expected wrapped write error, got %q", err.Error())
+	}
+}
+
+func TestExecuteHarvestPipeline_AICurationFailureIsNonFatal(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+
+	outDir := t.TempDir()
+	stub := &stubHarvester{
+		concepts: []*bundle.Concept{
+			{
+				ID:   "orders",
+				Path: "tables/orders.md",
+				Frontmatter: bundle.Frontmatter{
+					Title: "Orders",
+					Type:  "Table",
+					Desc:  "Raw orders table",
+				},
+				Body: "# Orders\n",
+			},
+		},
+	}
+
+	var err error
+	stdout, _ := captureOutput(t, func() {
+		err = executeHarvestPipeline(context.Background(), stub, harvestCommonFlags{
+			output:   outDir,
+			aiEnrich: true,
+			aiModel:  "gemini-2.5-flash",
+			apiKey:   "",
+		}, "database", "database table")
+	})
+	if err != nil {
+		t.Fatalf("expected AI curation failure to be non-fatal, got %v", err)
+	}
+	if !strings.Contains(stdout, "Running AI Curation on harvested concepts...") {
+		t.Errorf("expected AI curation banner in stdout, got:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "Warning: AI curation failed:") {
+		t.Errorf("expected non-fatal AI curation warning in stdout, got:\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "Successfully harvested 1 database table concepts into") {
+		t.Errorf("expected harvest write summary after AI warning, got:\n%s", stdout)
+	}
+
+	writtenPath := filepath.Join(outDir, "tables", "orders.md")
+	data, readErr := os.ReadFile(writtenPath)
+	if readErr != nil {
+		t.Fatalf("expected raw concept file to still be written at %q: %v", writtenPath, readErr)
+	}
+	if !strings.Contains(string(data), "Raw orders table") {
+		t.Errorf("expected raw concept content to be preserved, got:\n%s", string(data))
 	}
 }
