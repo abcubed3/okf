@@ -21,10 +21,54 @@ import (
 	_ "github.com/lib/pq"
 )
 
+type harvestCommonFlags struct {
+	output   string
+	aiEnrich bool
+	aiModel  string
+	apiKey   string
+	dryRun   bool
+	force    bool
+}
+
+func bindHarvestWriteFlags(fs *flag.FlagSet, dryRun, force *bool) {
+	fs.BoolVar(dryRun, "dry-run", false, "Preview harvest file actions without creating directories or writing files")
+	fs.BoolVar(force, "force", false, "Overwrite existing concept files without skipping")
+}
+
 func addHarvestWriteFlags(fs *flag.FlagSet) (dryRun *bool, force *bool) {
-	dryRun = fs.Bool("dry-run", false, "Preview harvest file actions without creating directories or writing files")
-	force = fs.Bool("force", false, "Overwrite existing concept files without skipping")
-	return dryRun, force
+	var d, f bool
+	bindHarvestWriteFlags(fs, &d, &f)
+	return &d, &f
+}
+
+func registerCommonHarvestFlags(fs *flag.FlagSet) *harvestCommonFlags {
+	cfg := &harvestCommonFlags{}
+	fs.StringVar(&cfg.output, "output", "concepts", "Output directory for generated concepts")
+	fs.BoolVar(&cfg.aiEnrich, "ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
+	fs.StringVar(&cfg.aiModel, "model", "gemini-2.5-flash", "Gemini model to use for curation")
+	fs.StringVar(&cfg.apiKey, "api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
+	bindHarvestWriteFlags(fs, &cfg.dryRun, &cfg.force)
+	return cfg
+}
+
+func executeHarvestPipeline(ctx context.Context, h harvester.Harvester, cfg harvestCommonFlags, errorLabel, conceptLabel string) error {
+	concepts, err := h.Harvest(ctx)
+	if err != nil {
+		return fmt.Errorf("harvesting %s failed: %w", errorLabel, err)
+	}
+
+	if cfg.aiEnrich {
+		fmt.Println("Running AI Curation on harvested concepts...")
+		opts := ai.CurateOptions{Model: cfg.aiModel, APIKey: cfg.apiKey}
+		if err := ai.CurateConcepts(ctx, concepts, opts); err != nil {
+			fmt.Printf("Warning: AI curation failed: %v\n", err)
+		}
+	}
+
+	return writeAndReportHarvest(concepts, cfg.output, conceptLabel, harvester.WriteOptions{
+		DryRun: cfg.dryRun,
+		Force:  cfg.force,
+	})
 }
 
 func writeAndReportHarvest(concepts []*bundle.Concept, outputDir, label string, opts harvester.WriteOptions) error {
@@ -134,11 +178,7 @@ func runHarvestDB(args []string) error {
 	connStr := fs.String("conn", "", "Database connection string / project ID")
 	dataset := fs.String("dataset", "", "BigQuery dataset qualifier (required for bigquery)")
 	schema := fs.String("schema", "", "Database schema / database name (defaults to 'public' for postgres)")
-	output := fs.String("output", "concepts", "Output directory for generated concepts")
-	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
-	aiModel := fs.String("model", "gemini-2.5-flash", "Gemini model to use for curation")
-	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
-	dryRun, force := addHarvestWriteFlags(fs)
+	common := registerCommonHarvestFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -195,33 +235,13 @@ func runHarvestDB(args []string) error {
 	}
 
 	h := harvester.NewDBHarvester(provider)
-	concepts, err := h.Harvest(context.Background())
-	if err != nil {
-		return fmt.Errorf("harvesting database failed: %w", err)
-	}
-
-	if *aiEnrich {
-		fmt.Println("Running AI Curation on harvested concepts...")
-		opts := ai.CurateOptions{Model: *aiModel, APIKey: *apiKey}
-		if err := ai.CurateConcepts(context.Background(), concepts, opts); err != nil {
-			fmt.Printf("Warning: AI curation failed: %v\n", err)
-		}
-	}
-
-	return writeAndReportHarvest(concepts, *output, "database table", harvester.WriteOptions{
-		DryRun: *dryRun,
-		Force:  *force,
-	})
+	return executeHarvestPipeline(ctx, h, *common, "database", "database table")
 }
 
 func runHarvestOpenAPI(args []string) error {
 	fs := flag.NewFlagSet("harvest openapi", flag.ContinueOnError)
 	specPath := fs.String("spec", "", "Path to OpenAPI specification file (YAML/JSON)")
-	output := fs.String("output", "concepts", "Output directory for generated concepts")
-	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
-	aiModel := fs.String("model", "gemini-2.5-flash", "Gemini model to use for curation")
-	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
-	dryRun, force := addHarvestWriteFlags(fs)
+	common := registerCommonHarvestFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -231,33 +251,13 @@ func runHarvestOpenAPI(args []string) error {
 	}
 
 	h := harvester.NewOpenAPIHarvester(*specPath)
-	concepts, err := h.Harvest(context.Background())
-	if err != nil {
-		return fmt.Errorf("harvesting OpenAPI spec failed: %w", err)
-	}
-
-	if *aiEnrich {
-		fmt.Println("Running AI Curation on harvested concepts...")
-		opts := ai.CurateOptions{Model: *aiModel, APIKey: *apiKey}
-		if err := ai.CurateConcepts(context.Background(), concepts, opts); err != nil {
-			fmt.Printf("Warning: AI curation failed: %v\n", err)
-		}
-	}
-
-	return writeAndReportHarvest(concepts, *output, "API Endpoint", harvester.WriteOptions{
-		DryRun: *dryRun,
-		Force:  *force,
-	})
+	return executeHarvestPipeline(context.Background(), h, *common, "OpenAPI spec", "API Endpoint")
 }
 
 func runHarvestProto(args []string) error {
 	fs := flag.NewFlagSet("harvest proto", flag.ContinueOnError)
 	protoPath := fs.String("path", "", "Path to .proto file or directory containing .proto files")
-	output := fs.String("output", "concepts", "Output directory for generated concepts")
-	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
-	aiModel := fs.String("model", "gemini-2.5-flash", "Gemini model to use for curation")
-	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
-	dryRun, force := addHarvestWriteFlags(fs)
+	common := registerCommonHarvestFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -267,33 +267,13 @@ func runHarvestProto(args []string) error {
 	}
 
 	h := harvester.NewProtobufHarvester(*protoPath)
-	concepts, err := h.Harvest(context.Background())
-	if err != nil {
-		return fmt.Errorf("harvesting protobuf schemas failed: %w", err)
-	}
-
-	if *aiEnrich {
-		fmt.Println("Running AI Curation on harvested concepts...")
-		opts := ai.CurateOptions{Model: *aiModel, APIKey: *apiKey}
-		if err := ai.CurateConcepts(context.Background(), concepts, opts); err != nil {
-			fmt.Printf("Warning: AI curation failed: %v\n", err)
-		}
-	}
-
-	return writeAndReportHarvest(concepts, *output, "Protobuf", harvester.WriteOptions{
-		DryRun: *dryRun,
-		Force:  *force,
-	})
+	return executeHarvestPipeline(context.Background(), h, *common, "protobuf schemas", "Protobuf")
 }
 
 func runHarvestGit(args []string) error {
 	fs := flag.NewFlagSet("harvest git", flag.ContinueOnError)
 	repoPath := fs.String("repo", ".", "Path to the local git repository")
-	output := fs.String("output", "concepts", "Output directory for generated concepts")
-	aiEnrich := fs.Bool("ai-enrich", false, "Use AI (Gemini) to generate business descriptions")
-	aiModel := fs.String("model", "gemini-2.5-flash", "Gemini model to use for curation")
-	apiKey := fs.String("api-key", "", "Gemini API key (overrides GEMINI_API_KEY env var)")
-	dryRun, force := addHarvestWriteFlags(fs)
+	common := registerCommonHarvestFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -318,23 +298,7 @@ func runHarvestGit(args []string) error {
 	}
 
 	h := harvester.NewGitHarvester(localRepoPath)
-	concepts, err := h.Harvest(context.Background())
-	if err != nil {
-		return fmt.Errorf("harvesting git repository failed: %w", err)
-	}
-
-	if *aiEnrich {
-		fmt.Println("Running AI Curation on harvested concepts...")
-		opts := ai.CurateOptions{Model: *aiModel, APIKey: *apiKey}
-		if err := ai.CurateConcepts(context.Background(), concepts, opts); err != nil {
-			fmt.Printf("Warning: AI curation failed: %v\n", err)
-		}
-	}
-
-	return writeAndReportHarvest(concepts, *output, "Git", harvester.WriteOptions{
-		DryRun: *dryRun,
-		Force:  *force,
-	})
+	return executeHarvestPipeline(context.Background(), h, *common, "git repository", "Git")
 }
 
 func runHarvestWeb(args []string) error {
