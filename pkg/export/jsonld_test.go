@@ -3,6 +3,7 @@ package export
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/abcubed3/okf/pkg/bundle"
@@ -215,5 +216,205 @@ func BenchmarkExportBundleToJSONLD(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_, _ = ExportBundleToJSONLD(testBundle)
+	}
+}
+
+func BenchmarkExportBundleToJSONLDCompactMetadata(b *testing.B) {
+	testBundle := makeLargeExportBundle()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = ExportBundleToJSONLDWithOptions(testBundle, JSONLDOptions{
+			IncludeArticleBody: false,
+			Compact:            true,
+		})
+	}
+}
+
+func TestExportBundleToJSONLDWithOptionsAndCompactMetadata(t *testing.T) {
+	b := bundle.NewBundle("/test")
+	b.License = "Apache-2.0"
+	b.Concepts["tables/users"] = &bundle.Concept{
+		ID:   "tables/users",
+		Path: "tables/users.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:      "PostgreSQL Table",
+			Title:     "Users Table",
+			Desc:      "Stores user accounts",
+			Resource:  "users",
+			Tags:      []string{"db", "user"},
+			Timestamp: "2026-07-15T00:00:00Z",
+		},
+		Body: `
+# Users Table
+Stores user accounts.
+
+## Schema
+| Column | Type | Nullable | Default | Description |
+| ------ | ---- | -------- | ------- | ----------- |
+| id | integer | NO | nextval('users_id_seq') | Unique ID |
+| email | character varying | NO | | User email |
+`,
+	}
+
+	b.Concepts["endpoints/create-user"] = &bundle.Concept{
+		ID:   "endpoints/create-user",
+		Path: "endpoints/create-user.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:      "API Endpoint",
+			Title:     "POST /users",
+			Desc:      "Creates a new user",
+			Resource:  "/users",
+			Tags:      []string{"api"},
+			Timestamp: "2026-07-15T00:00:00Z",
+		},
+		Body: `# POST /users`,
+	}
+
+	const sentinelBody = "# Deploying\n\nLONG_ARTICLE_BODY_SENTINEL_VALUE"
+	b.Concepts["playbooks/deploy"] = &bundle.Concept{
+		ID:   "playbooks/deploy",
+		Path: "playbooks/deploy.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:      "Playbook",
+			Title:     "Deployment Playbook </script>",
+			Desc:      "How to deploy the service",
+			Tags:      []string{"ops"},
+			Timestamp: "2026-07-15T00:00:00Z",
+		},
+		Body: sentinelBody,
+	}
+
+	// 1. Default ExportBundleToJSONLD remains indented and includes articleBody.
+	fullBytes, err := ExportBundleToJSONLD(b)
+	if err != nil {
+		t.Fatalf("ExportBundleToJSONLD failed: %v", err)
+	}
+	fullStr := string(fullBytes)
+	if !strings.Contains(fullStr, "\n  \"@graph\": [") {
+		t.Errorf("expected ExportBundleToJSONLD output to be 2-space indented, got:\n%s", fullStr)
+	}
+	if !strings.Contains(fullStr, "LONG_ARTICLE_BODY_SENTINEL_VALUE") {
+		t.Errorf("expected ExportBundleToJSONLD output to include articleBody sentinel")
+	}
+
+	// 2. Compact metadata mode omits articleBody, removes indentation, escapes </script>, and keeps metadata.
+	compactStr, err := GetCompactMetadataJSONLD(b)
+	if err != nil {
+		t.Fatalf("GetCompactMetadataJSONLD failed: %v", err)
+	}
+	if strings.Contains(compactStr, "\n") {
+		t.Errorf("expected compact JSON-LD to have no newlines, got:\n%s", compactStr)
+	}
+	if strings.Contains(compactStr, "LONG_ARTICLE_BODY_SENTINEL_VALUE") {
+		t.Errorf("expected compact JSON-LD to omit articleBody sentinel")
+	}
+	if strings.Contains(compactStr, `"articleBody"`) {
+		t.Errorf("expected compact JSON-LD to omit articleBody key, got: %s", compactStr)
+	}
+	if strings.Contains(compactStr, "</script>") {
+		t.Errorf("expected compact JSON-LD to HTML-escape </script>, got: %s", compactStr)
+	}
+	if !strings.Contains(compactStr, `\u003c/script\u003e`) {
+		t.Errorf("expected compact JSON-LD to contain escaped closing script tag, got: %s", compactStr)
+	}
+
+	var graph Graph
+	if err := json.Unmarshal([]byte(compactStr), &graph); err != nil {
+		t.Fatalf("failed to unmarshal compact JSON-LD: %v", err)
+	}
+	if graph.Context != "https://schema.org" {
+		t.Errorf("expected @context 'https://schema.org', got %q", graph.Context)
+	}
+	if len(graph.Graph) != 3 {
+		t.Fatalf("expected 3 graph items, got %d", len(graph.Graph))
+	}
+
+	var seenDataset, seenWebAPI, seenArticle bool
+	for _, item := range graph.Graph {
+		m, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("expected graph item to be map[string]any")
+		}
+		switch m["@type"] {
+		case "Dataset":
+			seenDataset = true
+			if m["@id"] != "okf://tables/users" || m["name"] != "Users Table" || m["identifier"] != "users" || m["license"] != "Apache-2.0" {
+				t.Errorf("unexpected Dataset metadata: %v", m)
+			}
+			vars, ok := m["variableMeasured"].([]any)
+			if !ok || len(vars) != 2 {
+				t.Errorf("expected 2 columns in Dataset variableMeasured, got %v", m["variableMeasured"])
+			}
+		case "WebAPI":
+			seenWebAPI = true
+			if m["@id"] != "okf://endpoints/create-user" || m["name"] != "POST /users" || m["documentation"] != "/users" {
+				t.Errorf("unexpected WebAPI metadata: %v", m)
+			}
+		case "TechArticle":
+			seenArticle = true
+			if m["@id"] != "okf://playbooks/deploy" || m["name"] != "Deployment Playbook </script>" || m["description"] != "How to deploy the service" || m["dateModified"] != "2026-07-15T00:00:00Z" {
+				t.Errorf("unexpected TechArticle metadata: %v", m)
+			}
+			if _, hasBody := m["articleBody"]; hasBody {
+				t.Errorf("expected TechArticle to omit articleBody, got %v", m["articleBody"])
+			}
+		default:
+			t.Errorf("unexpected @type: %v", m["@type"])
+		}
+	}
+	if !seenDataset || !seenWebAPI || !seenArticle {
+		t.Errorf("missing expected types: dataset=%v webapi=%v article=%v", seenDataset, seenWebAPI, seenArticle)
+	}
+
+	// 3. Explicit option combination: IncludeArticleBody=false, Compact=false (indented without body).
+	indentedNoBody, err := ExportBundleToJSONLDWithOptions(b, JSONLDOptions{
+		IncludeArticleBody: false,
+		Compact:            false,
+	})
+	if err != nil {
+		t.Fatalf("ExportBundleToJSONLDWithOptions(indented, no body) failed: %v", err)
+	}
+	if !strings.Contains(string(indentedNoBody), "\n  \"@graph\": [") {
+		t.Errorf("expected indented output when Compact=false")
+	}
+	if strings.Contains(string(indentedNoBody), `"articleBody"`) {
+		t.Errorf("expected articleBody omitted when IncludeArticleBody=false")
+	}
+}
+
+func TestExportBundleToJSONLDWithOptions_EmptyAndParseErrorBundles(t *testing.T) {
+	tests := []struct {
+		name   string
+		bundle *bundle.Bundle
+	}{
+		{
+			name:   "empty bundle",
+			bundle: bundle.NewBundle("/empty"),
+		},
+		{
+			name: "all concepts have parse errors",
+			bundle: func() *bundle.Bundle {
+				b := bundle.NewBundle("/errors")
+				b.Concepts["broken"] = &bundle.Concept{
+					ID:         "broken",
+					Path:       "broken.md",
+					ParseError: "invalid yaml",
+				}
+				return b
+			}(),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := GetCompactMetadataJSONLD(tt.bundle)
+			if err != nil {
+				t.Fatalf("GetCompactMetadataJSONLD failed: %v", err)
+			}
+			want := `{"@context":"https://schema.org","@graph":[]}`
+			if out != want {
+				t.Errorf("got %q, want %q", out, want)
+			}
+		})
 	}
 }

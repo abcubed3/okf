@@ -318,7 +318,7 @@ func Generate(bundlePath, outputPath string) error {
 	}
 	defer f.Close()
 
-	jsonLdStr, err := export.GetJSONLDString(b)
+	jsonLdStr, err := export.GetCompactMetadataJSONLD(b)
 	if err != nil {
 		return fmt.Errorf("failed to generate JSON-LD: %w", err)
 	}

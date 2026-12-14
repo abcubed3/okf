@@ -1,6 +1,7 @@
 package generator
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -513,5 +514,146 @@ tags:
 	}
 	if !strings.Contains(string(conceptBytes), `"citations":[`) {
 		t.Errorf("expected concept JSON to include parsed citations, got: %s", string(conceptBytes))
+	}
+}
+
+func TestGenerate_CompactMetadataJSONLD(t *testing.T) {
+	bundleDir := t.TempDir()
+	for _, sub := range []string{"playbooks", "tables", "endpoints"} {
+		if err := os.MkdirAll(filepath.Join(bundleDir, sub), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", sub, err)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(bundleDir, "index.md"), []byte("# Compact JSON-LD Test Bundle\n"), 0o644); err != nil {
+		t.Fatalf("write index.md: %v", err)
+	}
+
+	// Place sentinel well past the 300-rune excerpt limit so it is excluded from ConceptIndexEntry.Excerpt.
+	const bodySentinel = "UNIQUE_TECH_ARTICLE_BODY_SENTINEL_DO_NOT_EMBED_IN_VIZ_HTML"
+	longPrefix := strings.Repeat("Operational runbook context sentence for testing compact metadata JSON-LD. ", 10)
+	playbookMD := "---\ntype: Playbook\ntitle: Incident Response Runbook\ndescription: Steps to handle production incidents\ntags:\n  - ops\n  - incident\n---\n\n# Incident Response Runbook\n\n" + longPrefix + "\n\n" + bodySentinel + "\n"
+	if err := os.WriteFile(filepath.Join(bundleDir, "playbooks", "incident.md"), []byte(playbookMD), 0o644); err != nil {
+		t.Fatalf("write playbook: %v", err)
+	}
+
+	tableMD := `---
+type: PostgreSQL Table
+title: Orders Table
+description: Customer order records
+resource: public.orders
+tags:
+  - db
+---
+
+# Orders Table
+
+| Column | Type | Nullable | Default | Description |
+| --- | --- | --- | --- | --- |
+| id | bigint | NO | | Order identifier |
+| total_cents | integer | NO | 0 | Order total in cents |
+`
+	if err := os.WriteFile(filepath.Join(bundleDir, "tables", "orders.md"), []byte(tableMD), 0o644); err != nil {
+		t.Fatalf("write table: %v", err)
+	}
+
+	endpointMD := `---
+type: API Endpoint
+title: GET /orders
+description: Lists customer orders
+resource: /orders
+tags:
+  - api
+---
+
+# GET /orders
+`
+	if err := os.WriteFile(filepath.Join(bundleDir, "endpoints", "list_orders.md"), []byte(endpointMD), 0o644); err != nil {
+		t.Fatalf("write endpoint: %v", err)
+	}
+
+	outDir := t.TempDir()
+	if err := Generate(bundleDir, outDir); err != nil {
+		t.Fatalf("Generate() failed: %v", err)
+	}
+
+	// 1. Sentinel must exist in concepts/playbooks/incident.json.
+	conceptBytes, err := os.ReadFile(filepath.Join(outDir, "concepts", "playbooks", "incident.json"))
+	if err != nil {
+		t.Fatalf("read concepts/playbooks/incident.json: %v", err)
+	}
+	if !strings.Contains(string(conceptBytes), bodySentinel) {
+		t.Fatalf("expected concepts/playbooks/incident.json to contain sentinel %q", bodySentinel)
+	}
+
+	// 2. Sentinel must NOT exist in viz.html.
+	vizBytes, err := os.ReadFile(filepath.Join(outDir, "viz.html"))
+	if err != nil {
+		t.Fatalf("read viz.html: %v", err)
+	}
+	viz := string(vizBytes)
+	if strings.Contains(viz, bodySentinel) {
+		t.Errorf("expected viz.html NOT to contain TechArticle body sentinel %q", bodySentinel)
+	}
+
+	// 3. Extract and validate the embedded <script type="application/ld+json"> block.
+	const startTag = `<script type="application/ld+json">`
+	_, afterStart, ok := strings.Cut(viz, startTag)
+	if !ok {
+		t.Fatalf("viz.html missing %s tag", startTag)
+	}
+	rawJSONLD, _, ok := strings.Cut(afterStart, `</script>`)
+	if !ok {
+		t.Fatalf("viz.html missing closing </script> for JSON-LD")
+	}
+	jsonLDStr := strings.TrimSpace(rawJSONLD)
+
+	if strings.Contains(jsonLDStr, "\n") {
+		t.Errorf("expected embedded JSON-LD to be compact (single line), got:\n%s", jsonLDStr)
+	}
+	if strings.Contains(jsonLDStr, `"articleBody"`) {
+		t.Errorf("expected embedded JSON-LD to omit articleBody, got: %s", jsonLDStr)
+	}
+
+	var parsed struct {
+		Context string           `json:"@context"`
+		Graph   []map[string]any `json:"@graph"`
+	}
+	if err := json.Unmarshal([]byte(jsonLDStr), &parsed); err != nil {
+		t.Fatalf("embedded JSON-LD is not valid JSON: %v\npayload: %s", err, jsonLDStr)
+	}
+	if parsed.Context != "https://schema.org" {
+		t.Errorf("expected @context 'https://schema.org', got %q", parsed.Context)
+	}
+	if len(parsed.Graph) != 3 {
+		t.Fatalf("expected 3 items in @graph, got %d", len(parsed.Graph))
+	}
+
+	var foundDataset, foundWebAPI, foundTechArticle bool
+	for _, node := range parsed.Graph {
+		switch node["@type"] {
+		case "Dataset":
+			foundDataset = true
+			vars, ok := node["variableMeasured"].([]any)
+			if !ok || len(vars) != 2 {
+				t.Errorf("expected Dataset variableMeasured to retain 2 columns, got %v", node["variableMeasured"])
+			}
+		case "WebAPI":
+			foundWebAPI = true
+			if node["documentation"] != "/orders" {
+				t.Errorf("expected WebAPI documentation '/orders', got %v", node["documentation"])
+			}
+		case "TechArticle":
+			foundTechArticle = true
+			if node["name"] != "Incident Response Runbook" {
+				t.Errorf("expected TechArticle name 'Incident Response Runbook', got %v", node["name"])
+			}
+			if _, hasBody := node["articleBody"]; hasBody {
+				t.Errorf("expected TechArticle in viz.html JSON-LD to omit articleBody")
+			}
+		}
+	}
+	if !foundDataset || !foundWebAPI || !foundTechArticle {
+		t.Errorf("missing expected JSON-LD types: dataset=%v webapi=%v techArticle=%v", foundDataset, foundWebAPI, foundTechArticle)
 	}
 }

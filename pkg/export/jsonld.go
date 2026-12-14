@@ -61,8 +61,23 @@ type TechArticle struct {
 	DateModified string   `json:"dateModified,omitempty"`
 }
 
+// JSONLDOptions configures how a bundle is serialized to Schema.org JSON-LD.
+type JSONLDOptions struct {
+	IncludeArticleBody bool
+	Compact            bool
+}
+
 // ExportBundleToJSONLD serializes all concepts in an OKF Bundle to schema.org JSON-LD.
 func ExportBundleToJSONLD(b *bundle.Bundle) ([]byte, error) {
+	return ExportBundleToJSONLDWithOptions(b, JSONLDOptions{
+		IncludeArticleBody: true,
+		Compact:            false,
+	})
+}
+
+// ExportBundleToJSONLDWithOptions serializes all concepts in an OKF Bundle to schema.org JSON-LD
+// according to the provided options.
+func ExportBundleToJSONLDWithOptions(b *bundle.Bundle, opts JSONLDOptions) ([]byte, error) {
 	graphList := make([]any, 0, len(b.Concepts))
 
 	for _, id := range slices.Sorted(maps.Keys(b.Concepts)) {
@@ -124,10 +139,12 @@ func ExportBundleToJSONLD(b *bundle.Bundle) ([]byte, error) {
 				ID:           "okf://" + id,
 				Name:         title,
 				Description:  desc,
-				ArticleBody:  c.Body,
 				License:      license,
 				Keywords:     tags,
 				DateModified: timestamp,
+			}
+			if opts.IncludeArticleBody {
+				article.ArticleBody = c.Body
 			}
 			graphList = append(graphList, article)
 		}
@@ -138,6 +155,9 @@ func ExportBundleToJSONLD(b *bundle.Bundle) ([]byte, error) {
 		Graph:   graphList,
 	}
 
+	if opts.Compact {
+		return json.Marshal(g)
+	}
 	return json.MarshalIndent(g, "", "  ")
 }
 
@@ -177,8 +197,23 @@ func parseColumnsFromMarkdown(body string) []PropertyValue {
 	}
 	return cols
 }
+
+// GetJSONLDString returns the full indented Schema.org JSON-LD string for a bundle.
 func GetJSONLDString(b *bundle.Bundle) (string, error) {
 	bytes, err := ExportBundleToJSONLD(b)
+	if err != nil {
+		return "", err
+	}
+	return string(bytes), nil
+}
+
+// GetCompactMetadataJSONLD returns a compact Schema.org JSON-LD string for a bundle
+// with TechArticle bodies omitted.
+func GetCompactMetadataJSONLD(b *bundle.Bundle) (string, error) {
+	bytes, err := ExportBundleToJSONLDWithOptions(b, JSONLDOptions{
+		IncludeArticleBody: false,
+		Compact:            true,
+	})
 	if err != nil {
 		return "", err
 	}
