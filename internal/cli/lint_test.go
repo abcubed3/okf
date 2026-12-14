@@ -1,11 +1,16 @@
 package cli
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/abcubed3/okf/pkg/validator"
 )
 
 func TestRunLint_InvalidPath(t *testing.T) {
@@ -134,5 +139,244 @@ See [Policy](references/policy.md).
 	}
 	if strings.Contains(revStr, "timestamp:") || strings.Contains(revStr, "uri:") {
 		t.Errorf("migrated metrics/rev.md retained legacy timestamp/uri:\n%s", revStr)
+	}
+}
+
+func captureLintOutput(t *testing.T, args []string) (stdout string, stderr string, err error) {
+	t.Helper()
+	origOut := os.Stdout
+	origErr := os.Stderr
+
+	rOut, wOut, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatal(pipeErr)
+	}
+	rErr, wErr, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		t.Fatal(pipeErr)
+	}
+
+	os.Stdout = wOut
+	os.Stderr = wErr
+
+	outCh := make(chan string, 1)
+	errCh := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, rOut)
+		outCh <- buf.String()
+	}()
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, rErr)
+		errCh <- buf.String()
+	}()
+
+	runErr := RunLint(args)
+
+	_ = wOut.Close()
+	_ = wErr.Close()
+	os.Stdout = origOut
+	os.Stderr = origErr
+
+	stdout = <-outCh
+	stderr = <-errCh
+	_ = rOut.Close()
+	_ = rErr.Close()
+	return stdout, stderr, runErr
+}
+
+func TestRunLint_InvalidFormatRejectedBeforeParsing(t *testing.T) {
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist")
+	stdout, _, err := captureLintOutput(t, []string{"--format", "xml", missingPath})
+	if err == nil {
+		t.Fatal("expected error for unsupported format, got nil")
+	}
+	if !strings.Contains(err.Error(), "unsupported lint format") {
+		t.Errorf("expected unsupported format error, got %v", err)
+	}
+	if strings.TrimSpace(stdout) != "" {
+		t.Errorf("expected empty stdout on invalid format, got %q", stdout)
+	}
+}
+
+func TestRunLint_FormatJSON_WithIssuesAndStrict(t *testing.T) {
+	tmp := t.TempDir()
+	concept := strings.Join([]string{
+		"---",
+		"type: Metric",
+		"title: MRR",
+		"---",
+		"",
+		"# MRR",
+		"See [Missing](missing.md).",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(tmp, "mrr.md"), []byte(concept), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-strict mode: warnings only -> nil error, valid JSON output, no plain-text banner
+	stdout, _, err := captureLintOutput(t, []string{"--format", "json", tmp})
+	if err != nil {
+		t.Fatalf("expected nil error without --strict, got %v", err)
+	}
+	if strings.Contains(stdout, "Linting OKF bundle at:") {
+		t.Errorf("unexpected plain-text banner in JSON output: %s", stdout)
+	}
+
+	var report lintJSONReport
+	if unmarshalErr := json.Unmarshal([]byte(stdout), &report); unmarshalErr != nil {
+		t.Fatalf("stdout is not valid JSON: %v\noutput:\n%s", unmarshalErr, stdout)
+	}
+	if !report.Valid {
+		t.Errorf("expected report.Valid=true in non-strict warnings-only mode")
+	}
+	if report.Summary.Warnings != 2 || report.Summary.Errors != 0 {
+		t.Errorf("unexpected summary: %+v", report.Summary)
+	}
+	if len(report.Issues) != 2 {
+		t.Fatalf("expected 2 issues, got %d: %+v", len(report.Issues), report.Issues)
+	}
+
+	// Verify line numbers and rule IDs
+	hasMissingDesc := false
+	hasBrokenLink := false
+	for _, iss := range report.Issues {
+		if iss.RuleID == validator.RuleMissingDescription && iss.Line == 1 {
+			hasMissingDesc = true
+		}
+		if iss.RuleID == validator.RuleBrokenLink && iss.Line == 7 {
+			hasBrokenLink = true
+		}
+	}
+	if !hasMissingDesc || !hasBrokenLink {
+		t.Errorf("expected missing-description@1 and broken-link@7, got: %+v", report.Issues)
+	}
+
+	// Strict mode: writes JSON to stdout AND returns strict-mode error
+	stdoutStrict, _, strictErr := captureLintOutput(t, []string{"--format=json", "--strict", tmp})
+	if strictErr == nil || !strings.Contains(strictErr.Error(), "strict mode") {
+		t.Fatalf("expected strict mode error, got %v", strictErr)
+	}
+	var strictReport lintJSONReport
+	if unmarshalErr := json.Unmarshal([]byte(stdoutStrict), &strictReport); unmarshalErr != nil {
+		t.Fatalf("strict stdout is not valid JSON: %v\noutput:\n%s", unmarshalErr, stdoutStrict)
+	}
+	if strictReport.Valid || !strictReport.Strict {
+		t.Errorf("expected Valid=false and Strict=true, got %+v", strictReport)
+	}
+}
+
+func TestRunLint_FormatJSONAndSARIF_EmptyIssuesSerializeAsEmptyArray(t *testing.T) {
+	tmp := t.TempDir()
+	concept := "---\ntype: Metric\ntitle: MRR\ndescription: Monthly recurring revenue.\n---\n# MRR\n"
+	if err := os.WriteFile(filepath.Join(tmp, "mrr.md"), []byte(concept), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	jsonOut, _, err := captureLintOutput(t, []string{"--format", "json", tmp})
+	if err != nil {
+		t.Fatalf("RunLint --format json failed: %v", err)
+	}
+	if !strings.Contains(jsonOut, `"issues": []`) {
+		t.Errorf("expected empty issues array '[]' in JSON output, got:\n%s", jsonOut)
+	}
+
+	sarifOut, _, err := captureLintOutput(t, []string{"--format", "sarif", tmp})
+	if err != nil {
+		t.Fatalf("RunLint --format sarif failed: %v", err)
+	}
+	if !strings.Contains(sarifOut, `"results": []`) {
+		t.Errorf("expected empty results array '[]' in SARIF output, got:\n%s", sarifOut)
+	}
+	if !strings.Contains(sarifOut, `"rules": []`) {
+		t.Errorf("expected empty rules array '[]' in SARIF output, got:\n%s", sarifOut)
+	}
+}
+
+func TestRunLint_FormatSARIF_PayloadAndWindowsPathNormalization(t *testing.T) {
+	tmp := t.TempDir()
+	concept := strings.Join([]string{
+		"---",
+		"type: Metric",
+		"title: MRR",
+		"description: Revenue.",
+		"---",
+		"",
+		"See [Missing](missing.md).",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(tmp, "mrr.md"), []byte(concept), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := captureLintOutput(t, []string{"--format", "sarif", tmp})
+	if err != nil {
+		t.Fatalf("RunLint --format sarif failed: %v", err)
+	}
+
+	var log sarifLog
+	if unmarshalErr := json.Unmarshal([]byte(stdout), &log); unmarshalErr != nil {
+		t.Fatalf("stdout is not valid SARIF JSON: %v\noutput:\n%s", unmarshalErr, stdout)
+	}
+	if log.Version != "2.1.0" {
+		t.Errorf("expected SARIF version 2.1.0, got %q", log.Version)
+	}
+	if len(log.Runs) != 1 {
+		t.Fatalf("expected 1 SARIF run, got %d", len(log.Runs))
+	}
+	run := log.Runs[0]
+	if run.Tool.Driver.Name != "okf" {
+		t.Errorf("expected tool driver name 'okf', got %q", run.Tool.Driver.Name)
+	}
+	if len(run.Results) != 1 {
+		t.Fatalf("expected 1 SARIF result, got %d", len(run.Results))
+	}
+	res := run.Results[0]
+	if res.RuleID != validator.RuleBrokenLink || res.Level != "warning" {
+		t.Errorf("unexpected SARIF result: %+v", res)
+	}
+	if len(res.Locations) != 1 || res.Locations[0].PhysicalLocation.Region.StartLine != 7 {
+		t.Errorf("expected startLine 7, got %+v", res.Locations)
+	}
+	if res.Locations[0].PhysicalLocation.ArtifactLocation.URI != "mrr.md" {
+		t.Errorf("expected uri 'mrr.md', got %q", res.Locations[0].PhysicalLocation.ArtifactLocation.URI)
+	}
+
+	// Verify Windows path normalization in buildSARIFLog
+	winLog := buildSARIFLog([]validator.Issue{
+		{
+			ConceptID: "tables/users",
+			Path:      `tables\users.md`,
+			Line:      4,
+			RuleID:    validator.RuleBrokenLink,
+			Severity:  validator.SeverityError,
+			Message:   "broken link",
+		},
+	})
+	gotURI := winLog.Runs[0].Results[0].Locations[0].PhysicalLocation.ArtifactLocation.URI
+	if gotURI != "tables/users.md" {
+		t.Errorf("expected forward-slash URI 'tables/users.md', got %q", gotURI)
+	}
+	if winLog.Runs[0].Results[0].Level != "error" {
+		t.Errorf("expected error level for SeverityError, got %q", winLog.Runs[0].Results[0].Level)
+	}
+}
+
+func TestRunLint_MigrateV03WithJSONRoutesNoticesToStderr(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tmp, "mrr.md"), []byte("---\ntype: Metric\ntitle: MRR\ndescription: Revenue.\n---\n# MRR\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, stderr, err := captureLintOutput(t, []string{"--migrate-v03", "--dry-run", "--format", "json", tmp})
+	if err != nil {
+		t.Fatalf("RunLint --migrate-v03 --dry-run --format json failed: %v", err)
+	}
+	var report lintJSONReport
+	if unmarshalErr := json.Unmarshal([]byte(stdout), &report); unmarshalErr != nil {
+		t.Fatalf("stdout must remain valid JSON when --migrate-v03 is enabled: %v\nstdout:\n%s", unmarshalErr, stdout)
+	}
+	if !strings.Contains(stderr, "Migration check:") {
+		t.Errorf("expected migration notice on stderr, got %q", stderr)
 	}
 }

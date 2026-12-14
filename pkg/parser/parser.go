@@ -305,6 +305,14 @@ func conceptFromMarkdownDoc(doc *markdown.Document[bundle.Frontmatter], conceptI
 	var citations []bundle.Citation
 	if doc.Body != "" {
 		citations = ParseCitationsFromMarkdown(doc.Body)
+		if doc.BodyStartLine > 1 {
+			offset := doc.BodyStartLine - 1
+			for i := range citations {
+				if citations[i].Line > 0 {
+					citations[i].Line += offset
+				}
+			}
+		}
 	}
 	return &bundle.Concept{
 		ID:             conceptID,
@@ -312,6 +320,7 @@ func conceptFromMarkdownDoc(doc *markdown.Document[bundle.Frontmatter], conceptI
 		Frontmatter:    doc.Frontmatter,
 		HasFrontmatter: doc.HasFrontmatter,
 		Body:           doc.Body,
+		BodyStartLine:  doc.BodyStartLine,
 		Citations:      citations,
 	}
 }
@@ -322,7 +331,7 @@ func ParseCitationsFromMarkdown(body string) []bundle.Citation {
 	lines := strings.Split(body, "\n")
 	inCitations := false
 
-	for _, line := range lines {
+	for idx, line := range lines {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -356,6 +365,7 @@ func ParseCitationsFromMarkdown(body string) []bundle.Citation {
 					Number: numVal,
 					Title:  title,
 					URI:    uri,
+					Line:   idx + 1,
 				})
 			}
 		}

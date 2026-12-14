@@ -443,6 +443,8 @@ type Citation struct {
 	Title string `yaml:"title" json:"title"`
 	// URI is the link to the resource.
 	URI string `yaml:"uri" json:"uri"`
+	// Line is the 1-based line number of the citation in the source document (0 if unknown).
+	Line int `yaml:"line,omitempty" json:"line,omitempty"`
 }
 
 // Concept represents a single OKF document (concept or reserved file).
@@ -457,6 +459,8 @@ type Concept struct {
 	HasFrontmatter bool
 	// Body is the raw Markdown body excluding the frontmatter block.
 	Body string
+	// BodyStartLine is the 1-based line number in the source document where Body begins (0 if unknown or empty).
+	BodyStartLine int
 	// ParseError contains the error description if the file could not be parsed.
 	ParseError string
 	// Citations holds the list of parsed legacy v0.1 citations from the concept.
