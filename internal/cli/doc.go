@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/abcubed3/okf/pkg/generator"
@@ -16,8 +17,8 @@ import (
 
 func printDocUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  okf doc [flags]         Compile an OKF bundle into an interactive documentation portal")
-	fmt.Println("  okf doc serve [flags]   Build and serve the documentation portal locally with live reload")
+	fmt.Println("  okf doc [flags] [path]         Compile an OKF bundle into an interactive documentation portal")
+	fmt.Println("  okf doc serve [flags] [path]   Build and serve the documentation portal locally with live reload")
 	fmt.Println("\nFlags for 'okf doc':")
 	fmt.Println("  --bundle <path>   Path to the OKF knowledge bundle directory (default '.')")
 	fmt.Println("  --output <path>   Output directory for generated documentation portal (default 'docs')")
@@ -56,10 +57,16 @@ func RunDoc(args []string) error {
 	port := fs.Int("port", 8080, "Port for the preview server")
 	noOpen := fs.Bool("no-open", false, "Do not automatically open the browser when serving")
 	noWatch := fs.Bool("no-watch", false, "Disable file watching and live reload when serving")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		return err
+	}
+
+	resolvedBundlePath, err := resolveDocBundlePath(fs, *bundlePath, positional)
+	if err != nil {
 		return err
 	}
 
@@ -74,10 +81,10 @@ func RunDoc(args []string) error {
 		if outputSet {
 			outDir = *output
 		}
-		return serveDoc(*bundlePath, outDir, *host, *port, !*noOpen, !*noWatch)
+		return serveDoc(resolvedBundlePath, outDir, *host, *port, !*noOpen, !*noWatch)
 	}
 
-	localPath, cleanup, err := parser.ResolvePath(*bundlePath)
+	localPath, cleanup, err := parser.ResolvePath(resolvedBundlePath)
 	if err != nil {
 		return fmt.Errorf("failed to resolve bundle path: %w", err)
 	}
@@ -111,14 +118,42 @@ func runDocServe(args []string) error {
 	port := fs.Int("port", 8080, "Port for the preview server")
 	noOpen := fs.Bool("no-open", false, "Do not automatically open the browser")
 	noWatch := fs.Bool("no-watch", false, "Disable file watching and live reload")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
 
-	return serveDoc(*bundlePath, *output, *host, *port, !*noOpen, !*noWatch)
+	resolvedBundlePath, err := resolveDocBundlePath(fs, *bundlePath, positional)
+	if err != nil {
+		return err
+	}
+
+	return serveDoc(resolvedBundlePath, *output, *host, *port, !*noOpen, !*noWatch)
+}
+
+func resolveDocBundlePath(fs *flag.FlagSet, flagBundlePath string, positional []string) (string, error) {
+	if len(positional) > 1 {
+		return "", fmt.Errorf("unexpected extra arguments: %s (expected at most one bundle path)", strings.Join(positional[1:], " "))
+	}
+
+	bundleFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "bundle" {
+			bundleFlagSet = true
+		}
+	})
+
+	if len(positional) == 1 {
+		if bundleFlagSet {
+			return "", fmt.Errorf("cannot specify both --bundle and positional bundle path %q", positional[0])
+		}
+		return positional[0], nil
+	}
+
+	return flagBundlePath, nil
 }
 
 func serveDoc(bundlePath, outputPath, host string, port int, openBrowser, watch bool) error {
