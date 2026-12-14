@@ -7,8 +7,11 @@ import (
 	"sync"
 
 	"cloud.google.com/go/bigquery"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/api/iterator"
 )
+
+const defaultBigQueryMetadataConcurrency = 16
 
 // BigQueryProvider implements SchemaProvider for Google Cloud BigQuery using the official BigQuery SDK.
 type BigQueryProvider struct {
@@ -16,6 +19,9 @@ type BigQueryProvider struct {
 	Client *bigquery.Client
 	// Dataset is the dataset name (e.g. "my_dataset").
 	Dataset string
+	// MetadataConcurrency limits the number of concurrent table metadata RPCs in GetTables.
+	// Non-positive values fall back to defaultBigQueryMetadataConcurrency.
+	MetadataConcurrency int
 
 	mu            sync.Mutex
 	cachedColumns map[string][]ColumnMetadata
@@ -54,11 +60,10 @@ func parseBigQuerySchema(schema bigquery.Schema) []ColumnMetadata {
 
 // GetTables queries BigQuery tables and their descriptions.
 func (p *BigQueryProvider) GetTables(ctx context.Context) ([]TableMetadata, error) {
-	var tables []TableMetadata
-	cached := make(map[string][]ColumnMetadata)
 	ds := p.Client.Dataset(p.Dataset)
 	it := ds.Tables(ctx)
 
+	var refs []*bigquery.Table
 	for {
 		t, err := it.Next()
 		if err == iterator.Done {
@@ -67,13 +72,48 @@ func (p *BigQueryProvider) GetTables(ctx context.Context) ([]TableMetadata, erro
 		if err != nil {
 			return nil, fmt.Errorf("failed to list BigQuery tables: %w", err)
 		}
+		refs = append(refs, t)
+	}
 
-		// Fetch table metadata to retrieve the type and description
-		meta, err := t.Metadata(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch metadata for BigQuery table %s: %w", t.TableID, err)
-		}
+	if len(refs) == 0 {
+		p.mu.Lock()
+		p.cachedColumns = make(map[string][]ColumnMetadata)
+		p.mu.Unlock()
+		return nil, nil
+	}
 
+	limit := p.MetadataConcurrency
+	if limit <= 0 {
+		limit = defaultBigQueryMetadataConcurrency
+	}
+
+	results := make([]*bigquery.TableMetadata, len(refs))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(limit)
+
+	for i, t := range refs {
+		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
+			// Fetch table metadata to retrieve the type and description
+			meta, err := t.Metadata(gctx)
+			if err != nil {
+				return fmt.Errorf("failed to fetch metadata for BigQuery table %s: %w", t.TableID, err)
+			}
+			results[i] = meta
+			return nil
+		})
+	}
+
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+
+	var tables []TableMetadata
+	cached := make(map[string][]ColumnMetadata)
+	for i, t := range refs {
+		meta := results[i]
 		// Only include standard base tables (exclude views, external tables, materialised views, etc. if required)
 		if meta.Type == bigquery.RegularTable {
 			tables = append(tables, TableMetadata{
