@@ -41,6 +41,7 @@ type Document[F any] struct {
 	HasFrontmatter bool
 	Frontmatter    F
 	Body           string
+	BodyStartLine  int
 	ParseError     string
 }
 
@@ -140,6 +141,7 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 	hasFrontmatter := false
 
 	lineCount := 0
+	bodyStartLine := 0
 	for scanner.Scan() {
 		if cr.n > maxFileSize {
 			return nil, fmt.Errorf("file size exceeds the limit of %d bytes", maxFileSize)
@@ -168,6 +170,9 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 			fmBuf.Write(line)
 			fmLineCount++
 		} else {
+			if bodyStartLine == 0 && len(line) > 0 {
+				bodyStartLine = lineCount
+			}
 			if bodyBuilder.Len() > 0 {
 				bodyBuilder.WriteByte('\n')
 			}
@@ -203,6 +208,7 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 					Path:           relPath,
 					HasFrontmatter: true,
 					Body:           body,
+					BodyStartLine:  bodyStartLine,
 					ParseError:     wrapped.Error(),
 				}, wrapped
 			}
@@ -214,6 +220,7 @@ func ParseReaderWithLimit[F any](r io.Reader, relPath string, maxFileSize int64)
 		HasFrontmatter: hasFrontmatter,
 		Frontmatter:    fm,
 		Body:           body,
+		BodyStartLine:  bodyStartLine,
 	}, nil
 }
 
