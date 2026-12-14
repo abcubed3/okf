@@ -19,6 +19,7 @@ import (
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/internal/links"
+	"github.com/abcubed3/okf/pkg/internal/mdscan"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -669,30 +670,17 @@ func extractFootnoteLabels(body string) []string {
 	seen := make(map[string]bool)
 	var labels []string
 
-	fenceChar := byte(0)
-	fenceLen := 0
+	var codeBlocks mdscan.CodeBlockTracker
 	for line := range strings.SplitSeq(body, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if fc, fl := parseCodeFence(trimmed); fc != 0 {
-			if fenceChar == 0 {
-				fenceChar = fc
-				fenceLen = fl
-				continue
-			}
-			if fc == fenceChar && fl >= fenceLen {
-				fenceChar = 0
-				fenceLen = 0
-				continue
-			}
-		}
-		if fenceChar != 0 || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+		if codeBlocks.IsCodeLine(line) {
 			continue
 		}
+		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "[^") && strings.Contains(trimmed, "]:") {
 			continue
 		}
 		// Strip CommonMark inline backtick code spans before scanning [^label] references
-		cleanLine := stripInlineCodeSpans(line)
+		cleanLine := mdscan.StripInlineCodeSpans(line)
 		for _, m := range footnoteRefRe.FindAllStringSubmatch(cleanLine, -1) {
 			if len(m) == 2 && !seen[m[1]] {
 				seen[m[1]] = true
@@ -701,69 +689,6 @@ func extractFootnoteLabels(body string) []string {
 		}
 	}
 	return labels
-}
-
-func parseCodeFence(trimmed string) (byte, int) {
-	if len(trimmed) < 3 {
-		return 0, 0
-	}
-	ch := trimmed[0]
-	if ch != '`' && ch != '~' {
-		return 0, 0
-	}
-	n := 0
-	for n < len(trimmed) && trimmed[n] == ch {
-		n++
-	}
-	if n < 3 {
-		return 0, 0
-	}
-	return ch, n
-}
-
-func stripInlineCodeSpans(line string) string {
-	if !strings.Contains(line, "`") {
-		return line
-	}
-	var out strings.Builder
-	i := 0
-	plainStart := 0
-	for i < len(line) {
-		if line[i] != '`' {
-			i++
-			continue
-		}
-		tickStart := i
-		for i < len(line) && line[i] == '`' {
-			i++
-		}
-		tickLen := i - tickStart
-		closeIdx := -1
-		j := i
-		for j < len(line) {
-			if line[j] != '`' {
-				j++
-				continue
-			}
-			cStart := j
-			for j < len(line) && line[j] == '`' {
-				j++
-			}
-			if j-cStart == tickLen {
-				closeIdx = cStart
-				break
-			}
-		}
-		if closeIdx == -1 {
-			continue
-		}
-		out.WriteString(line[plainStart:tickStart])
-		out.WriteByte(' ')
-		i = closeIdx + tickLen
-		plainStart = i
-	}
-	out.WriteString(line[plainStart:])
-	return out.String()
 }
 
 // validateLinksWithRoots scans the concept body for broken internal markdown links using a robust Markdown AST parser.

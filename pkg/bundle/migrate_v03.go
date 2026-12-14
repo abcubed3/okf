@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/abcubed3/okf/pkg/internal/links"
+	"github.com/abcubed3/okf/pkg/internal/mdscan"
 	"go.yaml.in/yaml/v4"
 )
 
@@ -365,28 +366,15 @@ func rewriteBodyBareRootLinks(bundleRoot, containingRelSlash, body string) (stri
 		return body, 0
 	}
 	lines := strings.Split(body, "\n")
-	fenceChar := byte(0)
-	fenceLen := 0
+	var codeBlocks mdscan.CodeBlockTracker
 	inCitations := false
 	rewrites := 0
 
 	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if fc, fl := parseFenceDelimiter(trimmed); fc != 0 {
-			if fenceChar == 0 {
-				fenceChar = fc
-				fenceLen = fl
-				continue
-			}
-			if fc == fenceChar && fl >= fenceLen {
-				fenceChar = 0
-				fenceLen = 0
-				continue
-			}
-		}
-		if fenceChar != 0 || strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") {
+		if codeBlocks.IsCodeLine(line) {
 			continue
 		}
+		trimmed := strings.TrimSpace(line)
 
 		if strings.HasPrefix(trimmed, "#") {
 			heading := strings.TrimSpace(strings.TrimLeft(trimmed, "#"))
@@ -402,7 +390,7 @@ func rewriteBodyBareRootLinks(bundleRoot, containingRelSlash, body string) (stri
 			}
 		}
 
-		lines[i] = rewriteLinksOutsideCodeSpans(line, func(segment string) string {
+		lines[i] = mdscan.MapOutsideCodeSpans(line, func(segment string) string {
 			return mdInlineLinkRe.ReplaceAllStringFunc(segment, func(m string) string {
 				sub := mdInlineLinkRe.FindStringSubmatch(m)
 				if len(sub) != 4 {
@@ -420,73 +408,6 @@ func rewriteBodyBareRootLinks(bundleRoot, containingRelSlash, body string) (stri
 		return body, 0
 	}
 	return strings.Join(lines, "\n"), rewrites
-}
-
-func parseFenceDelimiter(trimmed string) (byte, int) {
-	if len(trimmed) < 3 {
-		return 0, 0
-	}
-	ch := trimmed[0]
-	if ch != '`' && ch != '~' {
-		return 0, 0
-	}
-	n := 0
-	for n < len(trimmed) && trimmed[n] == ch {
-		n++
-	}
-	if n < 3 {
-		return 0, 0
-	}
-	return ch, n
-}
-
-func rewriteLinksOutsideCodeSpans(line string, fn func(string) string) string {
-	if !strings.Contains(line, "`") {
-		return fn(line)
-	}
-	var out strings.Builder
-	i := 0
-	plainStart := 0
-	for i < len(line) {
-		if line[i] != '`' {
-			i++
-			continue
-		}
-		tickStart := i
-		for i < len(line) && line[i] == '`' {
-			i++
-		}
-		tickLen := i - tickStart
-		closeIdx := findClosingTicks(line, i, tickLen)
-		if closeIdx == -1 {
-			// Unmatched backticks are literal text in CommonMark
-			continue
-		}
-		out.WriteString(fn(line[plainStart:tickStart]))
-		out.WriteString(line[tickStart : closeIdx+tickLen])
-		i = closeIdx + tickLen
-		plainStart = i
-	}
-	out.WriteString(fn(line[plainStart:]))
-	return out.String()
-}
-
-func findClosingTicks(s string, from, tickLen int) int {
-	i := from
-	for i < len(s) {
-		if s[i] != '`' {
-			i++
-			continue
-		}
-		start := i
-		for i < len(s) && s[i] == '`' {
-			i++
-		}
-		if i-start == tickLen {
-			return start
-		}
-	}
-	return -1
 }
 
 func hasLegacySourceURIOnDisk(absRoot, relSlash string) bool {
