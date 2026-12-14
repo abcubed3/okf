@@ -913,6 +913,831 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 			t.Errorf("expected 500-item idle Jira pull at 5.0 req/s to complete in <3s, took %v", elapsed)
 		}
 	})
+
+	t.Run("Notion", func(t *testing.T) {
+		t.Parallel()
+		const (
+			notionPageSize   = 100
+			notionNumBatches = totalItems / notionPageSize
+			rev              = "2026-11-14T10:00:00Z"
+		)
+		sm := NewStateManager(t.TempDir())
+		for i := range totalItems {
+			sm.SetExternalID(fmt.Sprintf("concepts/n-%d", i), "notion", fmt.Sprintf("np-%d", i))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/n-%d", i), "notion", rev)
+		}
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			var reqBody struct {
+				StartCursor string `json:"start_cursor"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			batch := 0
+			if reqBody.StartCursor != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(reqBody.StartCursor, "nc-"))
+			}
+			results := make([]map[string]any, 0, notionPageSize)
+			for i := batch * notionPageSize; i < (batch+1)*notionPageSize; i++ {
+				results = append(results, map[string]any{
+					"object":           "page",
+					"id":               fmt.Sprintf("np-%d", i),
+					"last_edited_time": rev,
+					"parent": map[string]any{
+						"type":    "page_id",
+						"page_id": "parent-root",
+					},
+					"properties": map[string]any{
+						"okf_concept_id": map[string]any{
+							"type":      "rich_text",
+							"rich_text": []map[string]any{{"plain_text": fmt.Sprintf("concepts/n-%d", i)}},
+						},
+					},
+				})
+			}
+			hasMore := batch+1 < notionNumBatches
+			nextCursor := ""
+			if hasMore {
+				nextCursor = fmt.Sprintf("nc-%d", batch+1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":      "list",
+				"results":     results,
+				"has_more":    hasMore,
+				"next_cursor": nextCursor,
+			})
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 3.0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{
+			BaseURL:  server.URL + "/v1",
+			Token:    "tok",
+			ParentID: "parent-root",
+		}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := nc.Pull(context.Background())
+		elapsed := time.Since(start)
+		t.Logf("Notion baseline (500 unchanged, zero LastSync): reqs=%d elapsed=%v", totalReqs.Load(), elapsed)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for unchanged Notion pages, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != notionNumBatches {
+			t.Errorf("expected %d HTTP requests, got %d", notionNumBatches, got)
+		}
+		if elapsed >= 3*time.Second {
+			t.Errorf("expected 500-item idle Notion pull at 3.0 req/s to complete in <3s, took %v", elapsed)
+		}
+	})
+
+	t.Run("ConfluenceIncremental", func(t *testing.T) {
+		t.Parallel()
+		sm := NewStateManager(t.TempDir())
+		for i := range totalItems {
+			sm.SetExternalID(fmt.Sprintf("concepts/c-%d", i), "confluence", fmt.Sprintf("p-%d", i))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/c-%d", i), "confluence", "1")
+		}
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC))
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			cql := r.URL.Query().Get("cql")
+			if strings.Contains(cql, `lastModified >= "2026-11-14 11:58"`) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"results": []map[string]any{},
+					"_links":  map[string]any{},
+				})
+				return
+			}
+			// Fallback if cutoff filter is missing: paginate all 500 unchanged items.
+			batch := 0
+			if cur := r.URL.Query().Get("cursor"); cur != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(cur, "b-"))
+			}
+			results := make([]map[string]any, 0, pageSize)
+			for i := batch * pageSize; i < (batch+1)*pageSize; i++ {
+				results = append(results, map[string]any{
+					"id":      fmt.Sprintf("p-%d", i),
+					"type":    "page",
+					"version": map[string]any{"number": 1},
+				})
+			}
+			links := map[string]any{}
+			if batch+1 < numBatches {
+				links["next"] = fmt.Sprintf("/rest/api/content/search?cursor=b-%d&limit=%d", batch+1, pageSize)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": results,
+				"_links":  links,
+			})
+		}))
+		defer server.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.client = newRateLimitedClient(server.Client(), 5.0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{
+			BaseURL:  server.URL + "/wiki/rest/api",
+			Token:    "tok",
+			SpaceKey: "ENG",
+		}
+		if err := cc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := cc.Pull(context.Background())
+		elapsed := time.Since(start)
+		t.Logf("Confluence incremental (500 unchanged, LastSync set): reqs=%d elapsed=%v", totalReqs.Load(), elapsed)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for incremental unchanged Confluence pages, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != 1 {
+			t.Errorf("expected 1 HTTP request for incremental Confluence pull, got %d", got)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Errorf("expected incremental Confluence pull to complete quickly, took %v", elapsed)
+		}
+	})
+
+	t.Run("JiraIncremental", func(t *testing.T) {
+		t.Parallel()
+		const (
+			revWire = "2026-11-14T10:00:00.000+0000"
+			rev     = "2026-11-14T10:00:00Z"
+		)
+		sm := NewStateManager(t.TempDir())
+		for i := range totalItems {
+			sm.SetExternalID(fmt.Sprintf("concepts/j-%d", i), "jira", fmt.Sprintf("ENG-%d", i+1))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/j-%d", i), "jira", rev)
+		}
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC))
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			var reqBody struct {
+				JQL           string `json:"jql"`
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			if strings.Contains(reqBody.JQL, `updated >= "2026-11-14 11:58"`) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"issues":        []map[string]any{},
+					"nextPageToken": "",
+				})
+				return
+			}
+			// Fallback if cutoff filter is missing: paginate all 500 unchanged items.
+			batch := 0
+			if reqBody.NextPageToken != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(reqBody.NextPageToken, "t-"))
+			}
+			issues := make([]map[string]any, 0, pageSize)
+			for i := batch * pageSize; i < (batch+1)*pageSize; i++ {
+				issues = append(issues, map[string]any{
+					"key": fmt.Sprintf("ENG-%d", i+1),
+					"fields": map[string]any{
+						"summary": fmt.Sprintf("Issue %d", i+1),
+						"updated": revWire,
+					},
+				})
+			}
+			nextToken := ""
+			if batch+1 < numBatches {
+				nextToken = fmt.Sprintf("t-%d", batch+1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issues":        issues,
+				"nextPageToken": nextToken,
+			})
+		}))
+		defer server.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.client = newRateLimitedClient(server.Client(), 5.0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{
+			BaseURL:    server.URL + "/rest/api/3",
+			Token:      "tok",
+			ProjectKey: "ENG",
+		}
+		if err := jc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := jc.Pull(context.Background())
+		elapsed := time.Since(start)
+		t.Logf("Jira incremental (500 unchanged, LastSync set): reqs=%d elapsed=%v", totalReqs.Load(), elapsed)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for incremental unchanged Jira issues, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != 1 {
+			t.Errorf("expected 1 HTTP request for incremental Jira pull, got %d", got)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Errorf("expected incremental Jira pull to complete quickly, took %v", elapsed)
+		}
+	})
+
+	t.Run("NotionIncremental", func(t *testing.T) {
+		t.Parallel()
+		const (
+			notionPageSize   = 100
+			notionNumBatches = totalItems / notionPageSize
+			rev              = "2026-11-14T10:00:00Z"
+		)
+		sm := NewStateManager(t.TempDir())
+		for i := range totalItems {
+			sm.SetExternalID(fmt.Sprintf("concepts/n-%d", i), "notion", fmt.Sprintf("np-%d", i))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/n-%d", i), "notion", rev)
+		}
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC))
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			var reqBody struct {
+				StartCursor string `json:"start_cursor"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			batch := 0
+			if reqBody.StartCursor != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(reqBody.StartCursor, "nc-"))
+			}
+			results := make([]map[string]any, 0, notionPageSize)
+			for i := batch * notionPageSize; i < (batch+1)*notionPageSize; i++ {
+				results = append(results, map[string]any{
+					"object":           "page",
+					"id":               fmt.Sprintf("np-%d", i),
+					"last_edited_time": rev,
+					"parent": map[string]any{
+						"type":    "page_id",
+						"page_id": "parent-root",
+					},
+					"properties": map[string]any{
+						"okf_concept_id": map[string]any{
+							"type":      "rich_text",
+							"rich_text": []map[string]any{{"plain_text": fmt.Sprintf("concepts/n-%d", i)}},
+						},
+					},
+				})
+			}
+			hasMore := batch+1 < notionNumBatches
+			nextCursor := ""
+			if hasMore {
+				nextCursor = fmt.Sprintf("nc-%d", batch+1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":      "list",
+				"results":     results,
+				"has_more":    hasMore,
+				"next_cursor": nextCursor,
+			})
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 3.0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{
+			BaseURL:  server.URL + "/v1",
+			Token:    "tok",
+			ParentID: "parent-root",
+		}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := nc.Pull(context.Background())
+		elapsed := time.Since(start)
+		t.Logf("Notion incremental (500 unchanged, LastSync set): reqs=%d elapsed=%v", totalReqs.Load(), elapsed)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for incremental unchanged Notion pages, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != 1 {
+			t.Errorf("expected 1 HTTP request for incremental Notion pull, got %d", got)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Errorf("expected incremental Notion pull to complete quickly, took %v", elapsed)
+		}
+	})
+}
+
+func TestConfluencePullLastSyncCutoff(t *testing.T) {
+	t.Run("ZeroLastSyncOmitsLastModified", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		var gotCQL string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotCQL = r.URL.Query().Get("cql")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{}})
+		}))
+		defer server.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{
+			BaseURL:  server.URL + "/wiki/rest/api",
+			Token:    "tok",
+			SpaceKey: "ENG",
+		}
+		if err := cc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		if _, err := cc.Pull(context.Background()); err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantCQL := `space = "ENG" AND type = "page"`
+		if gotCQL != wantCQL {
+			t.Errorf("expected CQL %q, got %q", wantCQL, gotCQL)
+		}
+		if strings.Contains(gotCQL, "lastModified") {
+			t.Errorf("expected zero LastSync to omit lastModified, got %q", gotCQL)
+		}
+	})
+
+	t.Run("NonZeroLastSyncAppendsUTCCutoffAndSkipsUnchangedOverlap", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		// 10:00:30 PST (-08:00) == 18:00:30 UTC -> minus 2m == 17:58:30 UTC -> "2026-11-14 17:58"
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 30, 0, time.FixedZone("PST", -8*3600)))
+		sm.SetExternalID("concepts/overlap", "confluence", "page-overlap")
+		sm.SetRemoteRevision("concepts/overlap", "confluence", "1")
+		sm.SetExternalID("concepts/updated", "confluence", "page-updated")
+		sm.SetRemoteRevision("concepts/updated", "confluence", "1")
+
+		updatedHTML := testConfluenceStorageHTML(t, "Updated", "Fresh body")
+		var gotCQL string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotCQL = r.URL.Query().Get("cql")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{
+						"id":      "page-overlap",
+						"type":    "page",
+						"version": map[string]any{"number": 1},
+						"body":    map[string]any{"storage": map[string]any{"value": "invalid-would-quarantine-if-parsed"}},
+					},
+					{
+						"id":      "page-updated",
+						"type":    "page",
+						"version": map[string]any{"number": 2},
+						"body":    map[string]any{"storage": map[string]any{"value": updatedHTML}},
+					},
+				},
+			})
+		}))
+		defer server.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{
+			BaseURL:  server.URL + "/wiki/rest/api",
+			Token:    "tok",
+			SpaceKey: "ENG",
+		}
+		if err := cc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		pulled, err := cc.Pull(context.Background())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantCQL := `space = "ENG" AND type = "page" AND lastModified >= "2026-11-14 17:58"`
+		if gotCQL != wantCQL {
+			t.Errorf("expected CQL %q, got %q", wantCQL, gotCQL)
+		}
+		if len(pulled) != 1 || pulled[0].ID != "concepts/updated" {
+			t.Fatalf("expected only concepts/updated to be pulled, got %+v", pulled)
+		}
+	})
+}
+
+func TestJiraBuildPullJQL(t *testing.T) {
+	cutoff := time.Date(2026, 11, 14, 9, 58, 0, 0, time.UTC)
+
+	tests := []struct {
+		name         string
+		projectKey   string
+		customJQL    string
+		cutoff       time.Time
+		wantJQL      string
+		wantSortDesc bool
+	}{
+		{
+			name:         "default project zero cutoff",
+			projectKey:   "ENG",
+			wantJQL:      `project = "ENG" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "default project with cutoff",
+			projectKey:   "ENG",
+			cutoff:       cutoff,
+			wantJQL:      `project = "ENG" AND updated >= "2026-11-14 09:58" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "custom OR without ORDER BY",
+			customJQL:    `project = "ENG" OR project = "OPS"`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58"`,
+			wantSortDesc: false,
+		},
+		{
+			name:         "custom OR with ORDER BY priority",
+			customJQL:    `project = "ENG" OR project = "OPS" ORDER BY priority ASC`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58" ORDER BY priority ASC`,
+			wantSortDesc: false,
+		},
+		{
+			name:         "custom lowercase order by updated desc",
+			customJQL:    `project = "ENG" OR labels = "okf" order by updated desc`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" OR labels = "okf") AND updated >= "2026-11-14 09:58" order by updated desc`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "custom existing updated filter with multi-key ORDER BY",
+			customJQL:    `project = "ENG" AND updated >= -7d ORDER BY updated DESC, key ASC`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" AND updated >= -7d) AND updated >= "2026-11-14 09:58" ORDER BY updated DESC, key ASC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "ORDER BY inside quoted string is not split",
+			customJQL:    `project = "ENG" AND summary ~ "ORDER BY test"`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" AND summary ~ "ORDER BY test") AND updated >= "2026-11-14 09:58"`,
+			wantSortDesc: false,
+		},
+		{
+			name:         "ORDER BY only",
+			customJQL:    `ORDER BY updated DESC`,
+			cutoff:       cutoff,
+			wantJQL:      `updated >= "2026-11-14 09:58" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotJQL, gotSort := buildJiraPullJQL(tc.projectKey, tc.customJQL, tc.cutoff)
+			if gotJQL != tc.wantJQL {
+				t.Errorf("JQL mismatch:\n got: %q\nwant: %q", gotJQL, tc.wantJQL)
+			}
+			if gotSort != tc.wantSortDesc {
+				t.Errorf("sortedByUpdatedDesc mismatch: got %v, want %v", gotSort, tc.wantSortDesc)
+			}
+		})
+	}
+}
+
+func TestJiraPullLastSyncCutoffAndEarlyExit(t *testing.T) {
+	t.Run("DefaultJQLInjectsCutoffAndStopsOnOlderIssue", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
+		sm.SetExternalID("concepts/new", "jira", "ENG-1")
+		sm.SetRemoteRevision("concepts/new", "jira", "2026-11-14T09:00:00Z")
+		sm.SetExternalID("concepts/overlap", "jira", "ENG-2")
+		sm.SetRemoteRevision("concepts/overlap", "jira", "2026-11-14T09:59:00Z")
+		sm.SetExternalID("concepts/old", "jira", "ENG-3")
+		sm.SetRemoteRevision("concepts/old", "jira", "2026-11-14T08:00:00Z")
+
+		newADF := testJiraADF(t, "New", "Fresh Jira update")
+		var gotJQL string
+		var reqs atomic.Int32
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqs.Add(1)
+			var reqBody struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			gotJQL = reqBody.JQL
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issues": []map[string]any{
+					{
+						"key": "ENG-1",
+						"fields": map[string]any{
+							"summary":     "New",
+							"updated":     "2026-11-14T10:05:00.000+0000",
+							"description": newADF,
+						},
+					},
+					{
+						"key": "ENG-2",
+						"fields": map[string]any{
+							"summary": "Overlap unchanged",
+							"updated": "2026-11-14T09:59:00.000+0000",
+						},
+					},
+					{
+						"key": "ENG-3",
+						"fields": map[string]any{
+							"summary": "Older than cutoff",
+							"updated": "2026-11-14T09:57:59.000+0000",
+						},
+					},
+				},
+				"nextPageToken": "should-not-fetch-page-2",
+			})
+		}))
+		defer server.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{
+			BaseURL:    server.URL + "/rest/api/3",
+			Token:      "tok",
+			ProjectKey: "ENG",
+		}
+		if err := jc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		pulled, err := jc.Pull(context.Background())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantJQL := `project = "ENG" AND updated >= "2026-11-14 09:58" ORDER BY updated DESC`
+		if gotJQL != wantJQL {
+			t.Errorf("expected JQL %q, got %q", wantJQL, gotJQL)
+		}
+		if got := reqs.Load(); got != 1 {
+			t.Errorf("expected early pagination exit after 1 request, got %d", got)
+		}
+		if len(pulled) != 1 || pulled[0].ID != "concepts/new" {
+			t.Fatalf("expected only concepts/new to be pulled, got %+v", pulled)
+		}
+	})
+
+	t.Run("CustomJQLWithORAndOrderBy", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
+
+		var gotJQL string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var reqBody struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			gotJQL = reqBody.JQL
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": []map[string]any{}})
+		}))
+		defer server.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{
+			BaseURL: server.URL + "/rest/api/3",
+			Token:   "tok",
+			JQL:     `project = "ENG" OR project = "OPS" ORDER BY priority ASC`,
+		}
+		if err := jc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		if _, err := jc.Pull(context.Background()); err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantJQL := `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58" ORDER BY priority ASC`
+		if gotJQL != wantJQL {
+			t.Errorf("expected JQL %q, got %q", wantJQL, gotJQL)
+		}
+	})
+}
+
+func TestNotionPullSortCutoffAndParentID(t *testing.T) {
+	t.Run("SortDescendingAndEarlyExitAtLastSyncCutoff", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
+		sm.SetExternalID("concepts/overlap", "notion", "page-overlap")
+		sm.SetRemoteRevision("concepts/overlap", "notion", "2026-11-14T09:59:00Z")
+
+		var searchReqs atomic.Int32
+		var blockReqs atomic.Int32
+		var gotSortTimestamp, gotSortDirection string
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/search":
+				searchReqs.Add(1)
+				var reqBody struct {
+					Sort *struct {
+						Timestamp string `json:"timestamp"`
+						Direction string `json:"direction"`
+					} `json:"sort"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&reqBody)
+				if reqBody.Sort != nil {
+					gotSortTimestamp = reqBody.Sort.Timestamp
+					gotSortDirection = reqBody.Sort.Direction
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object": "list",
+					"results": []map[string]any{
+						{
+							"object":           "page",
+							"id":               "page-new",
+							"last_edited_time": "2026-11-14T10:05:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/new"}},
+								},
+							},
+						},
+						{
+							"object":           "page",
+							"id":               "page-overlap",
+							"last_edited_time": "2026-11-14T09:59:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/overlap"}},
+								},
+							},
+						},
+						{
+							"object":           "page",
+							"id":               "page-old",
+							"last_edited_time": "2026-11-14T09:57:59Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/old"}},
+								},
+							},
+						},
+					},
+					"has_more":    true,
+					"next_cursor": "should-not-fetch-page-2",
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-new/children":
+				blockReqs.Add(1)
+				_, _ = w.Write([]byte(`{"object":"list","results":[{"object":"block","id":"b1","type":"code","code":{"rich_text":[{"plain_text":"type: Metric\ntitle: New\n"}]}},{"object":"block","id":"b2","type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Updated body"}]}}],"has_more":false}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{
+			BaseURL:  server.URL + "/v1",
+			Token:    "tok",
+			ParentID: "parent-1",
+		}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		pulled, err := nc.Pull(context.Background())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if gotSortTimestamp != "last_edited_time" || gotSortDirection != "descending" {
+			t.Errorf("expected sort last_edited_time descending, got timestamp=%q direction=%q", gotSortTimestamp, gotSortDirection)
+		}
+		if got := searchReqs.Load(); got != 1 {
+			t.Errorf("expected 1 search request due to LastSync cutoff exit, got %d", got)
+		}
+		if got := blockReqs.Load(); got != 1 {
+			t.Errorf("expected 1 block fetch (only page-new), got %d", got)
+		}
+		if len(pulled) != 1 || pulled[0].ID != "concepts/new" {
+			t.Fatalf("expected only concepts/new to be pulled, got %+v", pulled)
+		}
+	})
+
+	t.Run("ParentIDFiltersUnrelatedPagesUnlessTracked", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.SetExternalID("concepts/tracked-elsewhere", "notion", "page-tracked-other")
+		sm.SetRemoteRevision("concepts/tracked-elsewhere", "notion", "2026-11-14T08:00:00Z")
+
+		var unrelatedBlockFetched atomic.Bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/search":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object": "list",
+					"results": []map[string]any{
+						{
+							"object":           "page",
+							"id":               "page-child",
+							"last_edited_time": "2026-11-14T10:00:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/child"}},
+								},
+							},
+						},
+						{
+							"object":           "page",
+							"id":               "page-unrelated",
+							"last_edited_time": "2026-11-14T10:00:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-other"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/unrelated"}},
+								},
+							},
+						},
+						{
+							"object":           "page",
+							"id":               "page-tracked-other",
+							"last_edited_time": "2026-11-14T10:00:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-other"},
+							"properties":       map[string]any{},
+						},
+					},
+					"has_more": false,
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-unrelated/children":
+				unrelatedBlockFetched.Store(true)
+				http.Error(w, "should not fetch unrelated page blocks", http.StatusInternalServerError)
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+				_, _ = w.Write([]byte(`{"object":"list","results":[{"object":"block","id":"b1","type":"code","code":{"rich_text":[{"plain_text":"type: Metric\ntitle: OK\n"}]}},{"object":"block","id":"b2","type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Body"}]}}],"has_more":false}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{
+			BaseURL:  server.URL + "/v1",
+			Token:    "tok",
+			ParentID: "parent-1",
+		}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		pulled, err := nc.Pull(context.Background())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if unrelatedBlockFetched.Load() {
+			t.Errorf("expected unrelated page outside ParentID not to be fetched")
+		}
+		if len(pulled) != 2 {
+			t.Fatalf("expected 2 pulled concepts (child + tracked-elsewhere), got %d", len(pulled))
+		}
+		gotIDs := map[string]bool{}
+		for _, c := range pulled {
+			gotIDs[c.ID] = true
+		}
+		if !gotIDs["concepts/child"] || !gotIDs["concepts/tracked-elsewhere"] {
+			t.Errorf("unexpected pulled concept IDs: %+v", gotIDs)
+		}
+	})
 }
 
 // initBareGitRepoWithMain creates a local bare git repository with an initial commit on branch "main".

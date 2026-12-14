@@ -280,10 +280,25 @@ func (c *NotionConnector) listBlockIDs(ctx context.Context, blockID string) ([]n
 }
 
 func (c *NotionConnector) listPages(ctx context.Context) ([]notionPageMeta, error) {
+	var cutoff time.Time
+	if c.state != nil {
+		if lastSync := c.state.GetLastSync(); !lastSync.IsZero() {
+			cutoff = lastSync.UTC().Add(-incrementalSyncSkewBuffer)
+		}
+	}
+	parentID := ""
+	if c.config != nil {
+		parentID = strings.TrimSpace(c.config.ParentID)
+	}
+
 	var pages []notionPageMeta
 	var cursor notionapi.Cursor
 	for {
 		res, err := c.sdk.Search.Do(ctx, &notionapi.SearchRequest{
+			Sort: &notionapi.SortObject{
+				Timestamp: notionapi.TimestampLastEdited,
+				Direction: notionapi.SortOrderDESC,
+			},
 			Filter: notionapi.SearchFilter{
 				Property: "object",
 				Value:    "page",
@@ -298,6 +313,14 @@ func (c *NotionConnector) listPages(ctx context.Context) ([]notionPageMeta, erro
 			page, ok := obj.(*notionapi.Page)
 			if !ok || page == nil {
 				continue
+			}
+			if !cutoff.IsZero() && !page.LastEditedTime.IsZero() && page.LastEditedTime.Before(cutoff) {
+				return pages, nil
+			}
+			if parentID != "" && string(page.Parent.PageID) != parentID {
+				if c.state == nil || c.state.FindConceptByExternalID(c.Name(), string(page.ID)) == "" {
+					continue
+				}
 			}
 			cid := ""
 			if prop, exists := page.Properties["okf_concept_id"]; exists {

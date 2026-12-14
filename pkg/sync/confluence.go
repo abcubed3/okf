@@ -9,12 +9,15 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/ctreminiom/go-atlassian/v2/confluence"
 	"github.com/ctreminiom/go-atlassian/v2/pkg/infra/models"
 	"go.yaml.in/yaml/v4"
 )
+
+const incrementalSyncSkewBuffer = 2 * time.Minute
 
 type ConfluenceConnector struct {
 	state  *StateManager
@@ -131,6 +134,12 @@ func (c *ConfluenceConnector) Pull(ctx context.Context) ([]*bundle.Concept, erro
 	cursor := ""
 	const limit = 50
 	cql := fmt.Sprintf(`space = "%s" AND type = "page"`, c.config.SpaceKey)
+	if c.state != nil {
+		if lastSync := c.state.GetLastSync(); !lastSync.IsZero() {
+			cutoff := lastSync.UTC().Add(-incrementalSyncSkewBuffer)
+			cql += fmt.Sprintf(` AND lastModified >= "%s"`, cutoff.Format("2006-01-02 15:04"))
+		}
+	}
 	expand := []string{"body.storage", "version", "metadata.properties.okf_concept_id"}
 
 	for {

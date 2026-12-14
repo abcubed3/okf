@@ -158,10 +158,13 @@ func (c *JiraConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 		return nil, nil
 	}
 
-	jql := strings.TrimSpace(c.config.JQL)
-	if jql == "" {
-		jql = fmt.Sprintf(`project = "%s" ORDER BY updated DESC`, c.config.ProjectKey)
+	var cutoff time.Time
+	if c.state != nil {
+		if lastSync := c.state.GetLastSync(); !lastSync.IsZero() {
+			cutoff = lastSync.UTC().Add(-incrementalSyncSkewBuffer)
+		}
 	}
+	jql, sortedByUpdatedDesc := buildJiraPullJQL(c.config.ProjectKey, c.config.JQL, cutoff)
 
 	var pulled []*bundle.Concept
 	nextPageToken := ""
@@ -182,9 +185,18 @@ func (c *JiraConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 			return nil, fmt.Errorf("jira SearchJQL failed: %w", err)
 		}
 
+		reachedCutoff := false
 		for _, issue := range res.Issues {
 			if issue == nil {
 				continue
+			}
+
+			if !cutoff.IsZero() && sortedByUpdatedDesc && issue.Fields != nil && issue.Fields.Updated != nil {
+				issueTime := time.Time(*issue.Fields.Updated)
+				if !issueTime.IsZero() && issueTime.Before(cutoff) {
+					reachedCutoff = true
+					break
+				}
 			}
 
 			conceptID := c.state.FindConceptByExternalID(c.Name(), issue.Key)
@@ -224,13 +236,133 @@ func (c *JiraConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 			pulled = append(pulled, concept)
 		}
 
-		if res.NextPageToken == "" {
+		if reachedCutoff || res.NextPageToken == "" {
 			break
 		}
 		nextPageToken = res.NextPageToken
 	}
 
 	return pulled, nil
+}
+
+func buildJiraPullJQL(projectKey, customJQL string, cutoff time.Time) (string, bool) {
+	trimmed := strings.TrimSpace(customJQL)
+	if trimmed == "" {
+		if cutoff.IsZero() {
+			return fmt.Sprintf(`project = "%s" ORDER BY updated DESC`, projectKey), true
+		}
+		return fmt.Sprintf(`project = "%s" AND updated >= "%s" ORDER BY updated DESC`, projectKey, cutoff.UTC().Format("2006-01-02 15:04")), true
+	}
+
+	filterPart, orderByPart := splitJQLOrderBy(trimmed)
+	sortedByUpdatedDesc := isJQLOrderByUpdatedDesc(orderByPart)
+	if cutoff.IsZero() {
+		return trimmed, sortedByUpdatedDesc
+	}
+
+	cutoffClause := fmt.Sprintf(`updated >= "%s"`, cutoff.UTC().Format("2006-01-02 15:04"))
+	var out string
+	if filterPart == "" {
+		out = cutoffClause
+	} else {
+		out = fmt.Sprintf("(%s) AND %s", filterPart, cutoffClause)
+	}
+	if orderByPart != "" {
+		out += " " + orderByPart
+	}
+	return out, sortedByUpdatedDesc
+}
+
+func splitJQLOrderBy(jql string) (string, string) {
+	var inSingle, inDouble, escaped bool
+	parenDepth := 0
+
+	for i := 0; i < len(jql); i++ {
+		ch := jql[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inSingle {
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '\'' {
+				inSingle = false
+			}
+			continue
+		}
+		if inDouble {
+			if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inDouble = false
+			}
+			continue
+		}
+
+		switch ch {
+		case '\'':
+			inSingle = true
+		case '"':
+			inDouble = true
+		case '(':
+			parenDepth++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+		default:
+			if parenDepth != 0 {
+				continue
+			}
+			if i > 0 && !isJQLWordBoundary(jql[i-1]) {
+				continue
+			}
+			if !hasFoldPrefix(jql[i:], "ORDER") {
+				continue
+			}
+			j := i + len("ORDER")
+			wsStart := j
+			for j < len(jql) && isASCIIWhitespace(jql[j]) {
+				j++
+			}
+			if j == wsStart || !hasFoldPrefix(jql[j:], "BY") {
+				continue
+			}
+			afterBy := j + len("BY")
+			if afterBy < len(jql) && !isASCIIWhitespace(jql[afterBy]) {
+				continue
+			}
+			return strings.TrimSpace(jql[:i]), strings.TrimSpace(jql[i:])
+		}
+	}
+	return strings.TrimSpace(jql), ""
+}
+
+func isJQLWordBoundary(b byte) bool {
+	return isASCIIWhitespace(b) || b == ')'
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+func hasFoldPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+func isJQLOrderByUpdatedDesc(orderBy string) bool {
+	if orderBy == "" {
+		return false
+	}
+	fields := strings.Fields(orderBy)
+	if len(fields) < 4 || !strings.EqualFold(fields[0], "ORDER") || !strings.EqualFold(fields[1], "BY") {
+		return false
+	}
+	rest := strings.TrimSpace(strings.Join(fields[2:], " "))
+	firstTerm, _, _ := strings.Cut(rest, ",")
+	termFields := strings.Fields(firstTerm)
+	return len(termFields) == 2 && strings.EqualFold(termFields[0], "updated") && strings.EqualFold(termFields[1], "DESC")
 }
 
 func (c *JiraConnector) createIssue(ctx context.Context, conceptID, summary string, adf *models.CommentNodeScheme) (string, string, error) {
