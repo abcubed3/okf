@@ -286,3 +286,163 @@ func TestRunAssemble_MaxCharsBackwardCompatAndDecoupling(t *testing.T) {
 		t.Errorf("expected decoupled unlimited token cap when only --max-chars is set, got:\n%s", stderr.String())
 	}
 }
+
+func TestRunAssemble_DefaultSummaryAndQuietFlags(t *testing.T) {
+	bundleDir := createTestAssembleBundle(t)
+
+	// Default invocation prints concise summary to stderr while keeping stdout clean for context
+	stdout, stderr := withCapturedAssembleIO(t)
+	err := RunAssemble([]string{
+		"--bundle", bundleDir,
+		"--token-encoding", "o200k_base",
+		"alpha",
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `id="alpha"`) || !strings.Contains(stdout.String(), `id="beta"`) {
+		t.Errorf("expected stdout to contain assembled concepts, got:\n%s", stdout.String())
+	}
+	summary := stderr.String()
+	for _, want := range []string{"Assembled 2 concepts", "tokens (o200k_base)", "chars", "output: stdout"} {
+		if !strings.Contains(summary, want) {
+			t.Errorf("expected default stderr summary to contain %q, got:\n%s", want, summary)
+		}
+	}
+	if strings.Contains(summary, "Warning: context truncated") {
+		t.Errorf("did not expect truncation warning in non-truncated summary, got:\n%s", summary)
+	}
+
+	// --quiet suppresses stderr summary
+	for _, quietFlag := range []string{"--quiet", "-q"} {
+		stdout.Reset()
+		stderr.Reset()
+		err := RunAssemble([]string{
+			"--bundle", bundleDir,
+			quietFlag,
+			"alpha",
+		})
+		if err != nil {
+			t.Fatalf("RunAssemble %s failed: %v", quietFlag, err)
+		}
+		if stderr.Len() != 0 {
+			t.Errorf("expected empty stderr with %s, got:\n%s", quietFlag, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), `id="alpha"`) {
+			t.Errorf("expected stdout to contain assembled context with %s", quietFlag)
+		}
+	}
+}
+
+func TestRunAssemble_SummaryOutputAndCopyConfirmations(t *testing.T) {
+	bundleDir := createTestAssembleBundle(t)
+	outFile := filepath.Join(t.TempDir(), "out.xml")
+
+	origGOOS := clipboardGOOS
+	origLookPath := clipboardLookPath
+	origRun := clipboardRun
+	t.Cleanup(func() {
+		clipboardGOOS = origGOOS
+		clipboardLookPath = origLookPath
+		clipboardRun = origRun
+	})
+	clipboardGOOS = func() string { return "darwin" }
+	clipboardLookPath = func(name string) (string, error) {
+		if name == "pbcopy" {
+			return "/usr/bin/pbcopy", nil
+		}
+		return "", errors.New("not found")
+	}
+	clipboardRun = func(name string, args []string, input string) error { return nil }
+
+	stdout, stderr := withCapturedAssembleIO(t)
+	err := RunAssemble([]string{
+		"--bundle", bundleDir,
+		"-o", outFile,
+		"--copy",
+		"alpha",
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble -o --copy failed: %v", err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("expected empty stdout when -o is used, got:\n%s", stdout.String())
+	}
+	summary := stderr.String()
+	if !strings.Contains(summary, "wrote to "+outFile) {
+		t.Errorf("expected output file confirmation in stderr summary, got:\n%s", summary)
+	}
+	if !strings.Contains(summary, "copied to clipboard") {
+		t.Errorf("expected clipboard confirmation in stderr summary, got:\n%s", summary)
+	}
+}
+
+func TestRunAssemble_TruncationWarningInSummaryAndMonitor(t *testing.T) {
+	bundleDir := createTestAssembleBundle(t)
+	stdout, stderr := withCapturedAssembleIO(t)
+
+	// Tight max-chars fits alpha (~350 chars) but omits beta
+	err := RunAssemble([]string{
+		"--bundle", bundleDir,
+		"--max-chars", "450",
+		"--monitor",
+		"alpha",
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble truncated failed: %v", err)
+	}
+	if !strings.Contains(stdout.String(), `id="alpha"`) || strings.Contains(stdout.String(), `id="beta"`) {
+		t.Errorf("expected stdout to include alpha and omit beta, got:\n%s", stdout.String())
+	}
+	errOut := stderr.String()
+	if !strings.Contains(errOut, "Truncated (max_chars): omitted 1 concept (beta)") {
+		t.Errorf("expected monitor truncation line in stderr, got:\n%s", errOut)
+	}
+	if !strings.Contains(errOut, "Warning: context truncated (max_chars); omitted 1 concept: beta") {
+		t.Errorf("expected summary truncation warning in stderr, got:\n%s", errOut)
+	}
+}
+
+func TestRunAssemble_MultiplePositionalSeeds(t *testing.T) {
+	bundleDir := createTestAssembleBundle(t)
+	conceptGamma := `---
+type: Concept
+title: Concept Gamma
+description: Standalone third test concept
+---
+This is Concept Gamma with no links.
+`
+	if err := os.WriteFile(filepath.Join(bundleDir, "gamma.md"), []byte(conceptGamma), 0644); err != nil {
+		t.Fatalf("write gamma.md: %v", err)
+	}
+
+	stdout, stderr := withCapturedAssembleIO(t)
+	err := RunAssemble([]string{
+		"--bundle", bundleDir,
+		"--depth", "0",
+		"gamma",
+		"alpha",
+		"gamma", // duplicate should be deduplicated
+	})
+	if err != nil {
+		t.Fatalf("RunAssemble multi-seed failed: %v", err)
+	}
+	out := stdout.String()
+	idxGamma := strings.Index(out, `id="gamma"`)
+	idxAlpha := strings.Index(out, `id="alpha"`)
+	if idxGamma < 0 || idxAlpha < 0 {
+		t.Fatalf("expected both gamma and alpha in stdout, got:\n%s", out)
+	}
+	if idxGamma > idxAlpha {
+		t.Errorf("expected gamma before alpha in input seed order, got:\n%s", out)
+	}
+	if strings.Count(out, `id="gamma"`) != 1 {
+		t.Errorf("expected duplicate seed gamma to appear once, got:\n%s", out)
+	}
+	if strings.Contains(out, `id="beta"`) {
+		t.Errorf("expected beta to be excluded at depth 0, got:\n%s", out)
+	}
+	if !strings.Contains(stderr.String(), "Assembled 2 concepts") {
+		t.Errorf("expected summary to report 2 concepts, got:\n%s", stderr.String())
+	}
+}

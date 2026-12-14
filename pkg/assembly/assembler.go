@@ -73,19 +73,32 @@ type NodeStat struct {
 
 // AssemblyResult contains the output text and token/character statistics for each node included in the context assembly.
 type AssemblyResult struct {
-	Context         string     `json:"context"`
-	TotalTokens     int        `json:"totalTokens"`
-	TotalCharacters int        `json:"totalCharacters"`
-	Encoding        string     `json:"encoding"`
-	Nodes           []NodeStat `json:"nodes"`
+	Context          string     `json:"context"`
+	TotalTokens      int        `json:"totalTokens"`
+	TotalCharacters  int        `json:"totalCharacters"`
+	Encoding         string     `json:"encoding"`
+	Nodes            []NodeStat `json:"nodes"`
+	Truncated        bool       `json:"truncated,omitempty"`
+	TruncationReason string     `json:"truncationReason,omitempty"`
+	OmittedNodes     []string   `json:"omittedNodes,omitempty"`
 }
 
 // AssembleContext traverses the concept graph from a start ID and builds a formatted context string.
 // It uses BFS traversal to follow links up to MaxDepth, checking against MaxCharacters/MaxTokens budgets.
 func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*AssemblyResult, error) {
-	_, exists := g.Nodes[startID]
-	if !exists {
-		return nil, fmt.Errorf("starting concept %q not found in graph", startID)
+	return AssembleContextMulti(g, []string{startID}, opts)
+}
+
+// AssembleContextMulti traverses the concept graph starting from one or more seed concept IDs
+// in input order (at depth 0, deduplicated) and builds a formatted context string within budgets.
+func AssembleContextMulti(g *ConceptGraph, startIDs []string, opts AssemblyOptions) (*AssemblyResult, error) {
+	if len(startIDs) == 0 {
+		return nil, fmt.Errorf("at least one starting concept ID is required")
+	}
+	for _, id := range startIDs {
+		if _, exists := g.Nodes[id]; !exists {
+			return nil, fmt.Errorf("starting concept %q not found in graph", id)
+		}
 	}
 
 	var counter TokenCounter
@@ -121,12 +134,23 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 			return nil, fmt.Errorf("failed to count XML wrapper tokens: %w", err)
 		}
 		if opts.MaxTokens > 0 && wrapperTokens > opts.MaxTokens {
+			omitted := make([]string, 0, len(startIDs))
+			seen := make(map[string]bool, len(startIDs))
+			for _, id := range startIDs {
+				if !seen[id] {
+					seen[id] = true
+					omitted = append(omitted, id)
+				}
+			}
 			return &AssemblyResult{
-				Context:         "",
-				TotalTokens:     0,
-				TotalCharacters: 0,
-				Encoding:        encodingName,
-				Nodes:           nil,
+				Context:          "",
+				TotalTokens:      0,
+				TotalCharacters:  0,
+				Encoding:         encodingName,
+				Nodes:            nil,
+				Truncated:        true,
+				TruncationReason: "max_tokens",
+				OmittedNodes:     omitted,
 			}, nil
 		}
 	}
@@ -137,17 +161,23 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 		depth int
 	}
 
-	var queue []queueItem
-	queue = append(queue, queueItem{id: startID, depth: 0})
+	queue := make([]queueItem, 0, len(startIDs))
+	visited := make(map[string]bool, len(startIDs))
+	for _, id := range startIDs {
+		if !visited[id] {
+			visited[id] = true
+			queue = append(queue, queueItem{id: id, depth: 0})
+		}
+	}
 	head := 0
-
-	visited := make(map[string]bool)
-	visited[startID] = true
 
 	var formattedTexts []string
 	var nodes []NodeStat
 	charCount := 0
 	tokenCount := wrapperTokens
+	truncated := false
+	truncationReason := ""
+	var omittedNodes []string
 
 	for head < len(queue) {
 		item := queue[head]
@@ -165,9 +195,18 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 
 		// Check if adding this concept exceeds budgets. If so, terminate early.
 		if opts.MaxCharacters > 0 && charCount+conceptLen > opts.MaxCharacters {
-			break
+			truncated = true
+			truncationReason = "max_chars"
+		} else if opts.MaxTokens > 0 && tokenCount+conceptTokens > opts.MaxTokens {
+			truncated = true
+			truncationReason = "max_tokens"
 		}
-		if opts.MaxTokens > 0 && tokenCount+conceptTokens > opts.MaxTokens {
+		if truncated {
+			remaining := len(queue) - (head - 1)
+			omittedNodes = make([]string, 0, remaining)
+			for i := head - 1; i < len(queue); i++ {
+				omittedNodes = append(omittedNodes, queue[i].id)
+			}
 			break
 		}
 
@@ -223,11 +262,14 @@ func AssembleContext(g *ConceptGraph, startID string, opts AssemblyOptions) (*As
 	}
 
 	return &AssemblyResult{
-		Context:         buf.String(),
-		TotalTokens:     tokenCount,
-		TotalCharacters: charCount,
-		Encoding:        encodingName,
-		Nodes:           nodes,
+		Context:          buf.String(),
+		TotalTokens:      tokenCount,
+		TotalCharacters:  charCount,
+		Encoding:         encodingName,
+		Nodes:            nodes,
+		Truncated:        truncated,
+		TruncationReason: truncationReason,
+		OmittedNodes:     omittedNodes,
 	}, nil
 }
 
