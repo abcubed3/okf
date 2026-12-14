@@ -2,6 +2,7 @@ package validator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -458,5 +459,106 @@ func BenchmarkValidateBundle_LogFiles(b *testing.B) {
 
 	for b.Loop() {
 		_ = ValidateBundle(bundleObj, Options{})
+	}
+}
+
+func TestValidateBundle_RuleIDsLineNumbersAndJSON(t *testing.T) {
+	root := t.TempDir()
+	writeFile := func(relPath, content string) {
+		t.Helper()
+		fullPath := filepath.Join(root, filepath.FromSlash(relPath))
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+			t.Fatalf("mkdir %q: %v", relPath, err)
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %q: %v", relPath, err)
+		}
+	}
+
+	// Concept with frontmatter warning (missing description -> line 1),
+	// broken frontmatter path (line 1), broken body link (line 10),
+	// unmatched footnote (line 12), and broken citation (line 16).
+	writeFile("metrics/mrr.md", strings.Join([]string{
+		"---",                     // 1
+		"type: Metric",            // 2
+		"title: MRR",              // 3
+		"resource: ./missing.sql", // 4
+		"---",                     // 5
+		"",                        // 6
+		"# MRR",                   // 7
+		"",                        // 8
+		"Intro paragraph.",        // 9
+		"See [Missing](../tables/nonexistent.md)", // 10
+		"",                                       // 11
+		"Derived from billing.[^unknown-source]", // 12
+		"",                                       // 13
+		"# Citations",                            // 14
+		"",                                       // 15
+		"[1] [Missing Cite](../tables/gone.md)",  // 16
+	}, "\n")+"\n")
+
+	// log.md with bad date heading on line 3 and out-of-order heading on line 7
+	writeFile("log.md", strings.Join([]string{
+		"# Change Log",  // 1
+		"",              // 2
+		"## 2026/01/01", // 3
+		"",              // 4
+		"## 2026-01-02", // 5
+		"",              // 6
+		"## 2026-02-01", // 7
+	}, "\n")+"\n")
+
+	b, err := parser.ParseBundle(context.Background(), root)
+	if err != nil {
+		t.Fatalf("ParseBundle failed: %v", err)
+	}
+
+	issues := ValidateBundle(b, Options{})
+
+	type key struct {
+		path   string
+		ruleID string
+		line   int
+	}
+	found := make(map[key]Issue)
+	for _, iss := range issues {
+		if iss.RuleID == "" {
+			t.Errorf("issue missing RuleID: %+v", iss)
+		}
+		if iss.Line < 1 {
+			t.Errorf("issue has non-positive Line: %+v", iss)
+		}
+		found[key{path: filepath.ToSlash(iss.Path), ruleID: iss.RuleID, line: iss.Line}] = iss
+	}
+
+	expected := []key{
+		{path: "metrics/mrr.md", ruleID: RuleMissingDescription, line: 1},
+		{path: "metrics/mrr.md", ruleID: RuleBrokenFrontmatterPath, line: 1},
+		{path: "metrics/mrr.md", ruleID: RuleBrokenLink, line: 10},
+		{path: "metrics/mrr.md", ruleID: RuleUnmatchedFootnoteSource, line: 12},
+		{path: "metrics/mrr.md", ruleID: RuleBrokenCitationLink, line: 16},
+		{path: "log.md", ruleID: RuleLogDateHeadingFormat, line: 3},
+		{path: "log.md", ruleID: RuleLogDateHeadingOrder, line: 7},
+	}
+
+	for _, want := range expected {
+		if _, ok := found[want]; !ok {
+			t.Errorf("expected issue %+v not found; got issues: %+v", want, issues)
+		}
+	}
+
+	// Verify JSON struct tags on Issue
+	raw, err := json.Marshal(issues[0])
+	if err != nil {
+		t.Fatalf("json.Marshal(Issue) failed: %v", err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	for _, field := range []string{"concept_id", "path", "line", "rule_id", "severity", "message"} {
+		if _, ok := m[field]; !ok {
+			t.Errorf("expected JSON key %q in marshaled Issue, got %s", field, string(raw))
+		}
 	}
 }
