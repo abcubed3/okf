@@ -5,6 +5,7 @@ package mcp
 import (
 	"context"
 	"crypto/subtle"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -493,19 +494,7 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 		return err
 	}
 
-	err = filepath.Walk(s.bundlePath, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			if strings.HasPrefix(info.Name(), ".") && info.Name() != "." {
-				return filepath.SkipDir
-			}
-			return watcher.Add(path)
-		}
-		return nil
-	})
-	if err != nil {
+	if _, err := addWatchDirs(watcher, s.bundlePath); err != nil {
 		_ = watcher.Close()
 		return err
 	}
@@ -548,6 +537,14 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 			_ = watcher.Close()
 			close(reloadCh)
 		}()
+		scheduleReload := func() {
+			if timer == nil {
+				timer = time.NewTimer(debounce)
+			} else {
+				timer.Reset(debounce)
+			}
+			timerCh = timer.C
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -556,14 +553,19 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 				if !ok {
 					return
 				}
-				if filepath.Ext(event.Name) == ".md" {
-					if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Remove) {
-						if timer == nil {
-							timer = time.NewTimer(debounce)
-						} else {
-							timer.Reset(debounce)
+				// Dynamically watch newly created non-hidden subdirectories.
+				if event.Has(fsnotify.Create) {
+					if info, statErr := os.Stat(event.Name); statErr == nil && info.IsDir() {
+						if !strings.HasPrefix(info.Name(), ".") {
+							if hasMD, _ := addWatchDirs(watcher, event.Name); hasMD {
+								scheduleReload()
+							}
 						}
-						timerCh = timer.C
+					}
+				}
+				if filepath.Ext(event.Name) == ".md" {
+					if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
+						scheduleReload()
 					}
 				}
 			case <-timerCh:
@@ -582,6 +584,38 @@ func (s *Server) StartWatcher(ctx context.Context) error {
 	}()
 
 	return nil
+}
+
+// addWatchDirs recursively registers non-hidden directories under rootDir with watcher
+// and reports whether any Markdown files were encountered during the walk.
+func addWatchDirs(watcher *fsnotify.Watcher, rootDir string) (bool, error) {
+	rootDir = filepath.Clean(rootDir)
+	hasMarkdown := false
+	err := filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			if path != rootDir && errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if info.IsDir() {
+			if path != rootDir && strings.HasPrefix(info.Name(), ".") {
+				return filepath.SkipDir
+			}
+			if addErr := watcher.Add(path); addErr != nil {
+				if path != rootDir && errors.Is(addErr, os.ErrNotExist) {
+					return nil
+				}
+				return addErr
+			}
+			return nil
+		}
+		if filepath.Ext(path) == ".md" {
+			hasMarkdown = true
+		}
+		return nil
+	})
+	return hasMarkdown, err
 }
 
 // reloadBundle parses the bundle root directory again to load modifications.
