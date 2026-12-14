@@ -54,20 +54,34 @@ func (c *rateLimitedClient) Do(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
 	const maxRetries = 3
 	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if c.minInterval > 0 {
 			c.mu.Lock()
-			wait := c.minInterval - time.Since(c.lastReq)
+			now := time.Now()
+			var scheduled time.Time
+			if c.lastReq.IsZero() {
+				scheduled = now
+			} else {
+				scheduled = c.lastReq.Add(c.minInterval)
+				if scheduled.Before(now) {
+					scheduled = now
+				}
+			}
+			c.lastReq = scheduled
+			wait := scheduled.Sub(now)
+			c.mu.Unlock()
+
 			if wait > 0 {
-				c.mu.Unlock()
+				timer := time.NewTimer(wait)
 				select {
 				case <-ctx.Done():
+					timer.Stop()
 					return nil, ctx.Err()
-				case <-time.After(wait):
+				case <-timer.C:
 				}
-				c.mu.Lock()
 			}
-			c.lastReq = time.Now()
-			c.mu.Unlock()
 		}
 
 		resp, err := c.client.Do(req)
