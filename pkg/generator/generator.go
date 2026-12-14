@@ -131,12 +131,18 @@ type templateData struct {
 	DefaultTypeColor template.JS
 }
 
-// Generate compiles the OKF bundle into an interactive static web application.
+// Generate compiles the OKF bundle into an interactive static web application using default parse options.
 // Individual concept bodies are written to separate JSON files under concepts/<id>.json
 // to decouple the index bundle from full-body payloads and enable dynamic fetching.
 func Generate(bundlePath, outputPath string) error {
+	return GenerateWithOptions(bundlePath, outputPath, parser.DefaultParseOptions())
+}
+
+// GenerateWithOptions compiles the OKF bundle into an interactive static web application
+// using the provided parser options (including ignore rules).
+func GenerateWithOptions(bundlePath, outputPath string, parseOpts parser.ParseOptions) error {
 	// 1. Verify and parse the bundle
-	b, err := parser.ParseBundle(context.Background(), bundlePath)
+	b, err := parser.ParseBundleWithOptions(context.Background(), bundlePath, parseOpts)
 	if err != nil {
 		return fmt.Errorf("failed to parse bundle: %w", err)
 	}
@@ -146,6 +152,11 @@ func Generate(bundlePath, outputPath string) error {
 		return fmt.Errorf("failed to open bundle root: %w", err)
 	}
 	defer func() { _ = bundleRoot.Close() }()
+
+	ignoreMatcher, err := parser.NewIgnoreMatcher(bundleRoot, parseOpts)
+	if err != nil {
+		return fmt.Errorf("failed to initialize ignore matcher: %w", err)
+	}
 
 	// 2. Parse reserved files (index.md, log.md) with symlink containment
 	var indexContent string
@@ -242,7 +253,7 @@ func Generate(bundlePath, outputPath string) error {
 
 	// 6. Copy non-markdown assets from bundle source before writing generated files
 	// so freshly generated concept JSONs and viz.html cannot be overwritten by stale bundle files.
-	if err := copyAssets(bundleRoot, outputPath); err != nil {
+	if err := copyAssets(bundleRoot, outputPath, ignoreMatcher); err != nil {
 		return fmt.Errorf("failed to copy assets: %w", err)
 	}
 
@@ -357,16 +368,16 @@ func extractTitleFromMarkdown(md string) string {
 }
 
 // copyAssets walks the bundleRoot's resolved directory and copies non-markdown files to destDir,
-// skipping any symlink whose resolved target escapes the bundle root.
-func copyAssets(bundleRoot *links.BundleRoot, destDir string) error {
+// skipping hidden/ignored paths and any symlink whose resolved target escapes the bundle root.
+func copyAssets(bundleRoot *links.BundleRoot, destDir string, ignoreMatcher *parser.IgnoreMatcher) error {
 	walkRoot := bundleRoot.RealRoot()
 	return filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 
-		// Skip hidden files/directories (like .git)
-		if strings.HasPrefix(info.Name(), ".") && info.Name() != "." {
+		// Skip hidden files/directories (like .git) and node_modules
+		if (strings.HasPrefix(info.Name(), ".") && info.Name() != ".") || (info.IsDir() && info.Name() == "node_modules") {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
@@ -381,11 +392,24 @@ func copyAssets(bundleRoot *links.BundleRoot, destDir string) error {
 			return nil
 		}
 
-		destPath := filepath.Join(destDir, relPath)
-
 		if info.IsDir() {
+			if ignoreMatcher != nil {
+				if ignoreMatcher.Match(relPath, true) {
+					return filepath.SkipDir
+				}
+				if err := ignoreMatcher.LoadDir(relPath); err != nil {
+					return err
+				}
+			}
+			destPath := filepath.Join(destDir, relPath)
 			return os.MkdirAll(destPath, info.Mode())
 		}
+
+		if ignoreMatcher != nil && ignoreMatcher.Match(relPath, false) {
+			return nil
+		}
+
+		destPath := filepath.Join(destDir, relPath)
 
 		// Skip markdown files (their content is served from concept JSON files)
 		ext := filepath.Ext(path)

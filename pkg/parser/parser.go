@@ -27,12 +27,20 @@ var citationLineRe = regexp.MustCompile(`^\[(\d+)\]\s+(?:\[([^\]]+)\]\(([^)]+)\)
 type ParseOptions struct {
 	// MaxFileSize is the maximum allowed file size in bytes. Defaults to 10MB.
 	MaxFileSize int64
+	// UseGitignore enables matching against .gitignore files during bundle traversal.
+	UseGitignore bool
+	// UseOKFIgnore enables matching against .okfignore files during bundle traversal.
+	UseOKFIgnore bool
+	// IgnorePatterns holds additional gitignore-style glob patterns to exclude.
+	IgnorePatterns []string
 }
 
 // DefaultParseOptions returns sensible parsing defaults.
 func DefaultParseOptions() ParseOptions {
 	return ParseOptions{
-		MaxFileSize: DefaultMaxFileSize, // 10MB
+		MaxFileSize:  DefaultMaxFileSize, // 10MB
+		UseGitignore: true,
+		UseOKFIgnore: true,
 	}
 }
 
@@ -81,6 +89,11 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 
 	walkRoot := bundleRoot.RealRoot()
 
+	ignoreMatcher, err := NewIgnoreMatcher(bundleRoot, opts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize ignore matcher: %w", err)
+	}
+
 	// 1. Walk directory sequentially to collect all candidate file paths (fast metadata-only check)
 	err = filepath.Walk(walkRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -90,11 +103,25 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 			return ctxErr
 		}
 
-		// Skip dot-directories (.git, .okf, .okf_cache, etc.) and node_modules
+		// Get relative path
+		relPath, err := filepath.Rel(walkRoot, path)
+		if err != nil {
+			return err
+		}
+
+		// Skip dot-directories (.git, .okf, .okf_cache, etc.), node_modules, and ignored directories
 		if info.IsDir() {
-			name := info.Name()
-			if path != walkRoot && (strings.HasPrefix(name, ".") || name == "node_modules") {
-				return filepath.SkipDir
+			if path != walkRoot {
+				name := info.Name()
+				if strings.HasPrefix(name, ".") || name == "node_modules" {
+					return filepath.SkipDir
+				}
+				if ignoreMatcher.Match(relPath, true) {
+					return filepath.SkipDir
+				}
+				if err := ignoreMatcher.LoadDir(relPath); err != nil {
+					return err
+				}
 			}
 			return nil
 		}
@@ -104,10 +131,8 @@ func ParseBundleWithOptions(ctx context.Context, rootPath string, opts ParseOpti
 			return nil
 		}
 
-		// Get relative path
-		relPath, err := filepath.Rel(walkRoot, path)
-		if err != nil {
-			return err
+		if ignoreMatcher.Match(relPath, false) {
+			return nil
 		}
 
 		isSymlink := info.Mode()&os.ModeSymlink != 0

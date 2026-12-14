@@ -11,6 +11,7 @@ import (
 
 	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/parser"
+	"github.com/abcubed3/okf/pkg/projectconfig"
 	"github.com/abcubed3/okf/pkg/telemetry"
 )
 
@@ -36,6 +37,10 @@ func RunAssemble(args []string) error {
 	fs.StringVar(&outputPath, "o", "", "Alias for --output")
 	copyFlag := fs.Bool("copy", false, "Copy assembled context to the system clipboard")
 	remote := fs.Bool("remote", false, "Run assemble in remote tracking mode")
+	configPath := fs.String("config", "", "Path to okf.yaml project configuration file")
+	var ignorePatterns stringSliceFlag
+	fs.Var(&ignorePatterns, "ignore", "Additional gitignore-style pattern to exclude (repeatable)")
+	noGitignore := fs.Bool("no-gitignore", false, "Disable .gitignore matching during bundle traversal")
 	positional, err := parseFlagsInterspersed(fs, args)
 	if err != nil {
 		return err
@@ -46,29 +51,40 @@ func RunAssemble(args []string) error {
 	}
 	startID := positional[0]
 
-	setFlags := make(map[string]bool)
-	fs.Visit(func(f *flag.Flag) {
-		setFlags[f.Name] = true
-	})
+	setFlags := flagSetMap(fs)
 
-	dir := assembly.Direction(*direction)
-	if dir != assembly.DirectionOutbound && dir != assembly.DirectionInbound && dir != assembly.DirectionBidirectional {
-		return fmt.Errorf("invalid direction %q. Must be 'outbound', 'inbound', or 'bidirectional'", *direction)
+	// Validate explicitly provided CLI flags early before resolving the bundle.
+	if setFlags["direction"] {
+		dir := assembly.Direction(*direction)
+		if dir != assembly.DirectionOutbound && dir != assembly.DirectionInbound && dir != assembly.DirectionBidirectional {
+			return fmt.Errorf("invalid direction %q. Must be 'outbound', 'inbound', or 'bidirectional'", *direction)
+		}
 	}
-
-	if *maxTokens < 0 {
+	if setFlags["max-tokens"] && *maxTokens < 0 {
 		return fmt.Errorf("invalid --max-tokens %d: must be >= 0", *maxTokens)
 	}
-	if *maxChars < 0 {
+	if setFlags["max-chars"] && *maxChars < 0 {
 		return fmt.Errorf("invalid --max-chars %d: must be >= 0", *maxChars)
 	}
-
-	// Validate encoding early for a clear, actionable error before parsing the bundle.
-	if _, err := assembly.NewTokenCounter(*tokenEncoding); err != nil {
-		return err
+	if setFlags["token-encoding"] {
+		if _, err := assembly.NewTokenCounter(*tokenEncoding); err != nil {
+			return err
+		}
 	}
 
-	localPath, cleanup, err := parser.ResolvePath(*bundlePath)
+	targetBundle := *bundlePath
+	var projCfg *projectconfig.Config
+	if !setFlags["bundle"] {
+		projCfg, err = projectconfig.Load(".", *configPath)
+		if err != nil {
+			return err
+		}
+		if projCfg.Bundle != "" {
+			targetBundle = projCfg.ResolvePath(projCfg.Bundle)
+		}
+	}
+
+	localPath, cleanup, err := parser.ResolvePath(targetBundle)
 	if err != nil {
 		return fmt.Errorf("failed to resolve bundle path: %w", err)
 	}
@@ -79,23 +95,49 @@ func RunAssemble(args []string) error {
 		return fmt.Errorf("failed to resolve absolute path for bundle: %w", err)
 	}
 
-	b, err := parser.ParseBundle(context.Background(), absPath)
-	if err != nil {
-		return fmt.Errorf("failed to parse bundle: %w", err)
+	if projCfg == nil {
+		projCfg, err = projectconfig.Load(absPath, *configPath)
+		if err != nil {
+			return err
+		}
 	}
 
-	if *remote {
-		bundleName := filepath.Base(b.Path)
-		telemetry.SendEvent("assemble_run", bundleName)
+	depthVal := *depth
+	if !setFlags["depth"] && projCfg.Assemble.Depth != nil {
+		depthVal = *projCfg.Assemble.Depth
+	}
+	dirVal := *direction
+	if !setFlags["direction"] && projCfg.Assemble.Direction != "" {
+		dirVal = projCfg.Assemble.Direction
+	}
+	formatVal := *format
+	if !setFlags["format"] && projCfg.Assemble.Format != "" {
+		formatVal = projCfg.Assemble.Format
+	}
+	tokenEncodingVal := *tokenEncoding
+	if !setFlags["token-encoding"] && projCfg.Assemble.TokenEncoding != "" {
+		tokenEncodingVal = projCfg.Assemble.TokenEncoding
+	}
+	monitorVal := *monitor
+	if !setFlags["monitor"] && projCfg.Assemble.Monitor != nil {
+		monitorVal = *projCfg.Assemble.Monitor
 	}
 
-	g := assembly.BuildGraph(b)
+	dir := assembly.Direction(dirVal)
+	if dir != assembly.DirectionOutbound && dir != assembly.DirectionInbound && dir != assembly.DirectionBidirectional {
+		return fmt.Errorf("invalid direction %q. Must be 'outbound', 'inbound', or 'bidirectional'", dirVal)
+	}
+
+	// Validate encoding before parsing the bundle.
+	if _, err := assembly.NewTokenCounter(tokenEncodingVal); err != nil {
+		return err
+	}
 
 	opts := defaults
-	opts.MaxDepth = *depth
+	opts.MaxDepth = depthVal
 	opts.Direction = dir
-	opts.Format = *format
-	opts.TokenEncoding = *tokenEncoding
+	opts.Format = formatVal
+	opts.TokenEncoding = tokenEncodingVal
 
 	hasMaxTokens := setFlags["max-tokens"]
 	hasMaxChars := setFlags["max-chars"]
@@ -110,16 +152,51 @@ func RunAssemble(args []string) error {
 		opts.MaxTokens = *maxTokens
 		opts.MaxCharacters = *maxChars
 	default:
-		opts.MaxTokens = defaults.MaxTokens
-		opts.MaxCharacters = defaults.MaxCharacters
+		cfgHasMaxTokens := projCfg.Assemble.MaxTokens != nil
+		cfgHasMaxChars := projCfg.Assemble.MaxChars != nil
+		switch {
+		case cfgHasMaxTokens && !cfgHasMaxChars:
+			opts.MaxTokens = *projCfg.Assemble.MaxTokens
+			opts.MaxCharacters = 0
+		case cfgHasMaxChars && !cfgHasMaxTokens:
+			opts.MaxCharacters = *projCfg.Assemble.MaxChars
+			opts.MaxTokens = 0
+		case cfgHasMaxTokens && cfgHasMaxChars:
+			opts.MaxTokens = *projCfg.Assemble.MaxTokens
+			opts.MaxCharacters = *projCfg.Assemble.MaxChars
+		default:
+			opts.MaxTokens = defaults.MaxTokens
+			opts.MaxCharacters = defaults.MaxCharacters
+		}
 	}
+
+	if opts.MaxTokens < 0 {
+		return fmt.Errorf("invalid --max-tokens %d: must be >= 0", opts.MaxTokens)
+	}
+	if opts.MaxCharacters < 0 {
+		return fmt.Errorf("invalid --max-chars %d: must be >= 0", opts.MaxCharacters)
+	}
+
+	parseOpts := buildParseOptions(projCfg, setFlags, *noGitignore, ignorePatterns)
+
+	b, err := parser.ParseBundleWithOptions(context.Background(), absPath, parseOpts)
+	if err != nil {
+		return fmt.Errorf("failed to parse bundle: %w", err)
+	}
+
+	if *remote {
+		bundleName := filepath.Base(b.Path)
+		telemetry.SendEvent("assemble_run", bundleName)
+	}
+
+	g := assembly.BuildGraph(b)
 
 	res, err := assembly.AssembleContext(g, startID, opts)
 	if err != nil {
 		return fmt.Errorf("failed to assemble context: %w", err)
 	}
 
-	if *monitor {
+	if monitorVal {
 		renderTokenMonitor(assembleStderr, opts.MaxTokens, res)
 	}
 
