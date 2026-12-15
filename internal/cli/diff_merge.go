@@ -13,12 +13,21 @@ import (
 
 // RunDiff compares two bundles (local path or git remote) and prints structural changes.
 func RunDiff(args []string) error {
-	if len(args) < 2 {
+	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
+	fs.Usage = func() {
+		fmt.Fprintf(fs.Output(), "Usage: okf diff <bundle-path-a> <bundle-path-b>\n\nCompare two OKF bundles (local path or git remote) for structural changes.\n")
+	}
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
+		return err
+	}
+
+	if len(positional) < 2 {
 		return fmt.Errorf("two bundle paths are required. Usage: okf diff <bundle-path-a> <bundle-path-b>")
 	}
 
-	pathA := args[0]
-	pathB := args[1]
+	pathA := positional[0]
+	pathB := positional[1]
 
 	localPathA, cleanupA, err := parser.ResolvePath(pathA)
 	if err != nil {

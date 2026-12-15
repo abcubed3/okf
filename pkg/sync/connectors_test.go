@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
+	"github.com/jomei/notionapi"
 )
 
 type syncRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -913,6 +915,831 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 			t.Errorf("expected 500-item idle Jira pull at 5.0 req/s to complete in <3s, took %v", elapsed)
 		}
 	})
+
+	t.Run("Notion", func(t *testing.T) {
+		t.Parallel()
+		const (
+			notionPageSize   = 100
+			notionNumBatches = totalItems / notionPageSize
+			rev              = "2026-11-14T10:00:00Z"
+		)
+		sm := NewStateManager(t.TempDir())
+		for i := range totalItems {
+			sm.SetExternalID(fmt.Sprintf("concepts/n-%d", i), "notion", fmt.Sprintf("np-%d", i))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/n-%d", i), "notion", rev)
+		}
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			var reqBody struct {
+				StartCursor string `json:"start_cursor"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			batch := 0
+			if reqBody.StartCursor != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(reqBody.StartCursor, "nc-"))
+			}
+			results := make([]map[string]any, 0, notionPageSize)
+			for i := batch * notionPageSize; i < (batch+1)*notionPageSize; i++ {
+				results = append(results, map[string]any{
+					"object":           "page",
+					"id":               fmt.Sprintf("np-%d", i),
+					"last_edited_time": rev,
+					"parent": map[string]any{
+						"type":    "page_id",
+						"page_id": "parent-root",
+					},
+					"properties": map[string]any{
+						"okf_concept_id": map[string]any{
+							"type":      "rich_text",
+							"rich_text": []map[string]any{{"plain_text": fmt.Sprintf("concepts/n-%d", i)}},
+						},
+					},
+				})
+			}
+			hasMore := batch+1 < notionNumBatches
+			nextCursor := ""
+			if hasMore {
+				nextCursor = fmt.Sprintf("nc-%d", batch+1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":      "list",
+				"results":     results,
+				"has_more":    hasMore,
+				"next_cursor": nextCursor,
+			})
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 3.0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{
+			BaseURL:  server.URL + "/v1",
+			Token:    "tok",
+			ParentID: "parent-root",
+		}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := nc.Pull(context.Background())
+		elapsed := time.Since(start)
+		t.Logf("Notion baseline (500 unchanged, zero LastSync): reqs=%d elapsed=%v", totalReqs.Load(), elapsed)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for unchanged Notion pages, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != notionNumBatches {
+			t.Errorf("expected %d HTTP requests, got %d", notionNumBatches, got)
+		}
+		if elapsed >= 3*time.Second {
+			t.Errorf("expected 500-item idle Notion pull at 3.0 req/s to complete in <3s, took %v", elapsed)
+		}
+	})
+
+	t.Run("ConfluenceIncremental", func(t *testing.T) {
+		t.Parallel()
+		sm := NewStateManager(t.TempDir())
+		for i := range totalItems {
+			sm.SetExternalID(fmt.Sprintf("concepts/c-%d", i), "confluence", fmt.Sprintf("p-%d", i))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/c-%d", i), "confluence", "1")
+		}
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC))
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			cql := r.URL.Query().Get("cql")
+			if strings.Contains(cql, `lastModified >= "2026-11-14 11:58"`) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"results": []map[string]any{},
+					"_links":  map[string]any{},
+				})
+				return
+			}
+			// Fallback if cutoff filter is missing: paginate all 500 unchanged items.
+			batch := 0
+			if cur := r.URL.Query().Get("cursor"); cur != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(cur, "b-"))
+			}
+			results := make([]map[string]any, 0, pageSize)
+			for i := batch * pageSize; i < (batch+1)*pageSize; i++ {
+				results = append(results, map[string]any{
+					"id":      fmt.Sprintf("p-%d", i),
+					"type":    "page",
+					"version": map[string]any{"number": 1},
+				})
+			}
+			links := map[string]any{}
+			if batch+1 < numBatches {
+				links["next"] = fmt.Sprintf("/rest/api/content/search?cursor=b-%d&limit=%d", batch+1, pageSize)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": results,
+				"_links":  links,
+			})
+		}))
+		defer server.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.client = newRateLimitedClient(server.Client(), 5.0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{
+			BaseURL:  server.URL + "/wiki/rest/api",
+			Token:    "tok",
+			SpaceKey: "ENG",
+		}
+		if err := cc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := cc.Pull(context.Background())
+		elapsed := time.Since(start)
+		t.Logf("Confluence incremental (500 unchanged, LastSync set): reqs=%d elapsed=%v", totalReqs.Load(), elapsed)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for incremental unchanged Confluence pages, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != 1 {
+			t.Errorf("expected 1 HTTP request for incremental Confluence pull, got %d", got)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Errorf("expected incremental Confluence pull to complete quickly, took %v", elapsed)
+		}
+	})
+
+	t.Run("JiraIncremental", func(t *testing.T) {
+		t.Parallel()
+		const (
+			revWire = "2026-11-14T10:00:00.000+0000"
+			rev     = "2026-11-14T10:00:00Z"
+		)
+		sm := NewStateManager(t.TempDir())
+		for i := range totalItems {
+			sm.SetExternalID(fmt.Sprintf("concepts/j-%d", i), "jira", fmt.Sprintf("ENG-%d", i+1))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/j-%d", i), "jira", rev)
+		}
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC))
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			var reqBody struct {
+				JQL           string `json:"jql"`
+				NextPageToken string `json:"nextPageToken"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			if strings.Contains(reqBody.JQL, `updated >= "2026-11-14 11:58"`) {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"issues":        []map[string]any{},
+					"nextPageToken": "",
+				})
+				return
+			}
+			// Fallback if cutoff filter is missing: paginate all 500 unchanged items.
+			batch := 0
+			if reqBody.NextPageToken != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(reqBody.NextPageToken, "t-"))
+			}
+			issues := make([]map[string]any, 0, pageSize)
+			for i := batch * pageSize; i < (batch+1)*pageSize; i++ {
+				issues = append(issues, map[string]any{
+					"key": fmt.Sprintf("ENG-%d", i+1),
+					"fields": map[string]any{
+						"summary": fmt.Sprintf("Issue %d", i+1),
+						"updated": revWire,
+					},
+				})
+			}
+			nextToken := ""
+			if batch+1 < numBatches {
+				nextToken = fmt.Sprintf("t-%d", batch+1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issues":        issues,
+				"nextPageToken": nextToken,
+			})
+		}))
+		defer server.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.client = newRateLimitedClient(server.Client(), 5.0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{
+			BaseURL:    server.URL + "/rest/api/3",
+			Token:      "tok",
+			ProjectKey: "ENG",
+		}
+		if err := jc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := jc.Pull(context.Background())
+		elapsed := time.Since(start)
+		t.Logf("Jira incremental (500 unchanged, LastSync set): reqs=%d elapsed=%v", totalReqs.Load(), elapsed)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for incremental unchanged Jira issues, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != 1 {
+			t.Errorf("expected 1 HTTP request for incremental Jira pull, got %d", got)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Errorf("expected incremental Jira pull to complete quickly, took %v", elapsed)
+		}
+	})
+
+	t.Run("NotionIncremental", func(t *testing.T) {
+		t.Parallel()
+		const (
+			notionPageSize   = 100
+			notionNumBatches = totalItems / notionPageSize
+			rev              = "2026-11-14T10:00:00Z"
+		)
+		sm := NewStateManager(t.TempDir())
+		for i := range totalItems {
+			sm.SetExternalID(fmt.Sprintf("concepts/n-%d", i), "notion", fmt.Sprintf("np-%d", i))
+			sm.SetRemoteRevision(fmt.Sprintf("concepts/n-%d", i), "notion", rev)
+		}
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC))
+
+		var totalReqs atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			totalReqs.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			var reqBody struct {
+				StartCursor string `json:"start_cursor"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			batch := 0
+			if reqBody.StartCursor != "" {
+				batch, _ = strconv.Atoi(strings.TrimPrefix(reqBody.StartCursor, "nc-"))
+			}
+			results := make([]map[string]any, 0, notionPageSize)
+			for i := batch * notionPageSize; i < (batch+1)*notionPageSize; i++ {
+				results = append(results, map[string]any{
+					"object":           "page",
+					"id":               fmt.Sprintf("np-%d", i),
+					"last_edited_time": rev,
+					"parent": map[string]any{
+						"type":    "page_id",
+						"page_id": "parent-root",
+					},
+					"properties": map[string]any{
+						"okf_concept_id": map[string]any{
+							"type":      "rich_text",
+							"rich_text": []map[string]any{{"plain_text": fmt.Sprintf("concepts/n-%d", i)}},
+						},
+					},
+				})
+			}
+			hasMore := batch+1 < notionNumBatches
+			nextCursor := ""
+			if hasMore {
+				nextCursor = fmt.Sprintf("nc-%d", batch+1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":      "list",
+				"results":     results,
+				"has_more":    hasMore,
+				"next_cursor": nextCursor,
+			})
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 3.0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{
+			BaseURL:  server.URL + "/v1",
+			Token:    "tok",
+			ParentID: "parent-root",
+		}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		start := time.Now()
+		pulled, err := nc.Pull(context.Background())
+		elapsed := time.Since(start)
+		t.Logf("Notion incremental (500 unchanged, LastSync set): reqs=%d elapsed=%v", totalReqs.Load(), elapsed)
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 0 {
+			t.Errorf("expected 0 pulled concepts for incremental unchanged Notion pages, got %d", len(pulled))
+		}
+		if got := totalReqs.Load(); got != 1 {
+			t.Errorf("expected 1 HTTP request for incremental Notion pull, got %d", got)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Errorf("expected incremental Notion pull to complete quickly, took %v", elapsed)
+		}
+	})
+}
+
+func TestConfluencePullLastSyncCutoff(t *testing.T) {
+	t.Run("ZeroLastSyncOmitsLastModified", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		var gotCQL string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotCQL = r.URL.Query().Get("cql")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []map[string]any{}})
+		}))
+		defer server.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{
+			BaseURL:  server.URL + "/wiki/rest/api",
+			Token:    "tok",
+			SpaceKey: "ENG",
+		}
+		if err := cc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		if _, err := cc.Pull(context.Background()); err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantCQL := `space = "ENG" AND type = "page"`
+		if gotCQL != wantCQL {
+			t.Errorf("expected CQL %q, got %q", wantCQL, gotCQL)
+		}
+		if strings.Contains(gotCQL, "lastModified") {
+			t.Errorf("expected zero LastSync to omit lastModified, got %q", gotCQL)
+		}
+	})
+
+	t.Run("NonZeroLastSyncAppendsUTCCutoffAndSkipsUnchangedOverlap", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		// 10:00:30 PST (-08:00) == 18:00:30 UTC -> minus 2m == 17:58:30 UTC -> "2026-11-14 17:58"
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 30, 0, time.FixedZone("PST", -8*3600)))
+		sm.SetExternalID("concepts/overlap", "confluence", "page-overlap")
+		sm.SetRemoteRevision("concepts/overlap", "confluence", "1")
+		sm.SetExternalID("concepts/updated", "confluence", "page-updated")
+		sm.SetRemoteRevision("concepts/updated", "confluence", "1")
+
+		updatedHTML := testConfluenceStorageHTML(t, "Updated", "Fresh body")
+		var gotCQL string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotCQL = r.URL.Query().Get("cql")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"results": []map[string]any{
+					{
+						"id":      "page-overlap",
+						"type":    "page",
+						"version": map[string]any{"number": 1},
+						"body":    map[string]any{"storage": map[string]any{"value": "invalid-would-quarantine-if-parsed"}},
+					},
+					{
+						"id":      "page-updated",
+						"type":    "page",
+						"version": map[string]any{"number": 2},
+						"body":    map[string]any{"storage": map[string]any{"value": updatedHTML}},
+					},
+				},
+			})
+		}))
+		defer server.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{
+			BaseURL:  server.URL + "/wiki/rest/api",
+			Token:    "tok",
+			SpaceKey: "ENG",
+		}
+		if err := cc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		pulled, err := cc.Pull(context.Background())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantCQL := `space = "ENG" AND type = "page" AND lastModified >= "2026-11-14 17:58"`
+		if gotCQL != wantCQL {
+			t.Errorf("expected CQL %q, got %q", wantCQL, gotCQL)
+		}
+		if len(pulled) != 1 || pulled[0].ID != "concepts/updated" {
+			t.Fatalf("expected only concepts/updated to be pulled, got %+v", pulled)
+		}
+	})
+}
+
+func TestJiraBuildPullJQL(t *testing.T) {
+	cutoff := time.Date(2026, 11, 14, 9, 58, 0, 0, time.UTC)
+
+	tests := []struct {
+		name         string
+		projectKey   string
+		customJQL    string
+		cutoff       time.Time
+		wantJQL      string
+		wantSortDesc bool
+	}{
+		{
+			name:         "default project zero cutoff",
+			projectKey:   "ENG",
+			wantJQL:      `project = "ENG" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "default project with cutoff",
+			projectKey:   "ENG",
+			cutoff:       cutoff,
+			wantJQL:      `project = "ENG" AND updated >= "2026-11-14 09:58" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "custom OR without ORDER BY",
+			customJQL:    `project = "ENG" OR project = "OPS"`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58"`,
+			wantSortDesc: false,
+		},
+		{
+			name:         "custom OR with ORDER BY priority",
+			customJQL:    `project = "ENG" OR project = "OPS" ORDER BY priority ASC`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58" ORDER BY priority ASC`,
+			wantSortDesc: false,
+		},
+		{
+			name:         "custom lowercase order by updated desc",
+			customJQL:    `project = "ENG" OR labels = "okf" order by updated desc`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" OR labels = "okf") AND updated >= "2026-11-14 09:58" order by updated desc`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "custom existing updated filter with multi-key ORDER BY",
+			customJQL:    `project = "ENG" AND updated >= -7d ORDER BY updated DESC, key ASC`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" AND updated >= -7d) AND updated >= "2026-11-14 09:58" ORDER BY updated DESC, key ASC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "ORDER BY inside quoted string is not split",
+			customJQL:    `project = "ENG" AND summary ~ "ORDER BY test"`,
+			cutoff:       cutoff,
+			wantJQL:      `(project = "ENG" AND summary ~ "ORDER BY test") AND updated >= "2026-11-14 09:58"`,
+			wantSortDesc: false,
+		},
+		{
+			name:         "ORDER BY only",
+			customJQL:    `ORDER BY updated DESC`,
+			cutoff:       cutoff,
+			wantJQL:      `updated >= "2026-11-14 09:58" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotJQL, gotSort := buildJiraPullJQL(tc.projectKey, tc.customJQL, tc.cutoff)
+			if gotJQL != tc.wantJQL {
+				t.Errorf("JQL mismatch:\n got: %q\nwant: %q", gotJQL, tc.wantJQL)
+			}
+			if gotSort != tc.wantSortDesc {
+				t.Errorf("sortedByUpdatedDesc mismatch: got %v, want %v", gotSort, tc.wantSortDesc)
+			}
+		})
+	}
+}
+
+func TestJiraPullLastSyncCutoffAndEarlyExit(t *testing.T) {
+	t.Run("DefaultJQLInjectsCutoffAndStopsOnOlderIssue", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
+		sm.SetExternalID("concepts/new", "jira", "ENG-1")
+		sm.SetRemoteRevision("concepts/new", "jira", "2026-11-14T09:00:00Z")
+		sm.SetExternalID("concepts/overlap", "jira", "ENG-2")
+		sm.SetRemoteRevision("concepts/overlap", "jira", "2026-11-14T09:59:00Z")
+		sm.SetExternalID("concepts/old", "jira", "ENG-3")
+		sm.SetRemoteRevision("concepts/old", "jira", "2026-11-14T08:00:00Z")
+
+		newADF := testJiraADF(t, "New", "Fresh Jira update")
+		var gotJQL string
+		var reqs atomic.Int32
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqs.Add(1)
+			var reqBody struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			gotJQL = reqBody.JQL
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"issues": []map[string]any{
+					{
+						"key": "ENG-1",
+						"fields": map[string]any{
+							"summary":     "New",
+							"updated":     "2026-11-14T10:05:00.000+0000",
+							"description": newADF,
+						},
+					},
+					{
+						"key": "ENG-2",
+						"fields": map[string]any{
+							"summary": "Overlap unchanged",
+							"updated": "2026-11-14T09:59:00.000+0000",
+						},
+					},
+					{
+						"key": "ENG-3",
+						"fields": map[string]any{
+							"summary": "Older than cutoff",
+							"updated": "2026-11-14T09:57:59.000+0000",
+						},
+					},
+				},
+				"nextPageToken": "should-not-fetch-page-2",
+			})
+		}))
+		defer server.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{
+			BaseURL:    server.URL + "/rest/api/3",
+			Token:      "tok",
+			ProjectKey: "ENG",
+		}
+		if err := jc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		pulled, err := jc.Pull(context.Background())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantJQL := `project = "ENG" AND updated >= "2026-11-14 09:58" ORDER BY updated DESC`
+		if gotJQL != wantJQL {
+			t.Errorf("expected JQL %q, got %q", wantJQL, gotJQL)
+		}
+		if got := reqs.Load(); got != 1 {
+			t.Errorf("expected early pagination exit after 1 request, got %d", got)
+		}
+		if len(pulled) != 1 || pulled[0].ID != "concepts/new" {
+			t.Fatalf("expected only concepts/new to be pulled, got %+v", pulled)
+		}
+	})
+
+	t.Run("CustomJQLWithORAndOrderBy", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
+
+		var gotJQL string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var reqBody struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			gotJQL = reqBody.JQL
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": []map[string]any{}})
+		}))
+		defer server.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{
+			BaseURL: server.URL + "/rest/api/3",
+			Token:   "tok",
+			JQL:     `project = "ENG" OR project = "OPS" ORDER BY priority ASC`,
+		}
+		if err := jc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+		if _, err := jc.Pull(context.Background()); err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantJQL := `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58" ORDER BY priority ASC`
+		if gotJQL != wantJQL {
+			t.Errorf("expected JQL %q, got %q", wantJQL, gotJQL)
+		}
+	})
+}
+
+func TestNotionPullSortCutoffAndParentID(t *testing.T) {
+	t.Run("SortDescendingAndEarlyExitAtLastSyncCutoff", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
+		sm.SetExternalID("concepts/overlap", "notion", "page-overlap")
+		sm.SetRemoteRevision("concepts/overlap", "notion", "2026-11-14T09:59:00Z")
+
+		var searchReqs atomic.Int32
+		var blockReqs atomic.Int32
+		var gotSortTimestamp, gotSortDirection string
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/search":
+				searchReqs.Add(1)
+				var reqBody struct {
+					Sort *struct {
+						Timestamp string `json:"timestamp"`
+						Direction string `json:"direction"`
+					} `json:"sort"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&reqBody)
+				if reqBody.Sort != nil {
+					gotSortTimestamp = reqBody.Sort.Timestamp
+					gotSortDirection = reqBody.Sort.Direction
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object": "list",
+					"results": []map[string]any{
+						{
+							"object":           "page",
+							"id":               "page-new",
+							"last_edited_time": "2026-11-14T10:05:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/new"}},
+								},
+							},
+						},
+						{
+							"object":           "page",
+							"id":               "page-overlap",
+							"last_edited_time": "2026-11-14T09:59:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/overlap"}},
+								},
+							},
+						},
+						{
+							"object":           "page",
+							"id":               "page-old",
+							"last_edited_time": "2026-11-14T09:57:59Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/old"}},
+								},
+							},
+						},
+					},
+					"has_more":    true,
+					"next_cursor": "should-not-fetch-page-2",
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-new/children":
+				blockReqs.Add(1)
+				_, _ = w.Write([]byte(`{"object":"list","results":[{"object":"block","id":"b1","type":"code","code":{"rich_text":[{"plain_text":"type: Metric\ntitle: New\n"}]}},{"object":"block","id":"b2","type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Updated body"}]}}],"has_more":false}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{
+			BaseURL:  server.URL + "/v1",
+			Token:    "tok",
+			ParentID: "parent-1",
+		}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		pulled, err := nc.Pull(context.Background())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if gotSortTimestamp != "last_edited_time" || gotSortDirection != "descending" {
+			t.Errorf("expected sort last_edited_time descending, got timestamp=%q direction=%q", gotSortTimestamp, gotSortDirection)
+		}
+		if got := searchReqs.Load(); got != 1 {
+			t.Errorf("expected 1 search request due to LastSync cutoff exit, got %d", got)
+		}
+		if got := blockReqs.Load(); got != 1 {
+			t.Errorf("expected 1 block fetch (only page-new), got %d", got)
+		}
+		if len(pulled) != 1 || pulled[0].ID != "concepts/new" {
+			t.Fatalf("expected only concepts/new to be pulled, got %+v", pulled)
+		}
+	})
+
+	t.Run("ParentIDFiltersUnrelatedPagesUnlessTracked", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.SetExternalID("concepts/tracked-elsewhere", "notion", "page-tracked-other")
+		sm.SetRemoteRevision("concepts/tracked-elsewhere", "notion", "2026-11-14T08:00:00Z")
+
+		var unrelatedBlockFetched atomic.Bool
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodPost && r.URL.Path == "/v1/search":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object": "list",
+					"results": []map[string]any{
+						{
+							"object":           "page",
+							"id":               "page-child",
+							"last_edited_time": "2026-11-14T10:00:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/child"}},
+								},
+							},
+						},
+						{
+							"object":           "page",
+							"id":               "page-unrelated",
+							"last_edited_time": "2026-11-14T10:00:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-other"},
+							"properties": map[string]any{
+								"okf_concept_id": map[string]any{
+									"type":      "rich_text",
+									"rich_text": []map[string]any{{"plain_text": "concepts/unrelated"}},
+								},
+							},
+						},
+						{
+							"object":           "page",
+							"id":               "page-tracked-other",
+							"last_edited_time": "2026-11-14T10:00:00Z",
+							"parent":           map[string]any{"type": "page_id", "page_id": "parent-other"},
+							"properties":       map[string]any{},
+						},
+					},
+					"has_more": false,
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-unrelated/children":
+				unrelatedBlockFetched.Store(true)
+				http.Error(w, "should not fetch unrelated page blocks", http.StatusInternalServerError)
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+				_, _ = w.Write([]byte(`{"object":"list","results":[{"object":"block","id":"b1","type":"code","code":{"rich_text":[{"plain_text":"type: Metric\ntitle: OK\n"}]}},{"object":"block","id":"b2","type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Body"}]}}],"has_more":false}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{
+			BaseURL:  server.URL + "/v1",
+			Token:    "tok",
+			ParentID: "parent-1",
+		}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		pulled, err := nc.Pull(context.Background())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if unrelatedBlockFetched.Load() {
+			t.Errorf("expected unrelated page outside ParentID not to be fetched")
+		}
+		if len(pulled) != 2 {
+			t.Fatalf("expected 2 pulled concepts (child + tracked-elsewhere), got %d", len(pulled))
+		}
+		gotIDs := map[string]bool{}
+		for _, c := range pulled {
+			gotIDs[c.ID] = true
+		}
+		if !gotIDs["concepts/child"] || !gotIDs["concepts/tracked-elsewhere"] {
+			t.Errorf("unexpected pulled concept IDs: %+v", gotIDs)
+		}
+	})
 }
 
 // initBareGitRepoWithMain creates a local bare git repository with an initial commit on branch "main".
@@ -1296,6 +2123,630 @@ func TestGitConnectorSymlinkEscapeRejected(t *testing.T) {
 		}
 		if _, err := gc.Pull(context.Background()); err == nil {
 			t.Errorf("expected Pull to reject symlinked ancestor directory")
+		}
+	})
+}
+
+func make20BlockNotionConcept(modifiedIdx int, modifiedText string) *bundle.Concept {
+	// buildNotionBlocks creates 1 CodeBlock (frontmatter) + 1 ParagraphBlock per 2000-rune chunk.
+	// 19 chunks of 2000 runes = 19 ParagraphBlocks + 1 CodeBlock = 20 blocks total.
+	var sb strings.Builder
+	for i := range 19 {
+		var chunk string
+		if i == modifiedIdx {
+			chunk = modifiedText + strings.Repeat("m", notionMaxRichText-len(modifiedText))
+		} else {
+			prefix := fmt.Sprintf("para-%02d-", i)
+			chunk = prefix + strings.Repeat("a", notionMaxRichText-len(prefix))
+		}
+		sb.WriteString(chunk)
+	}
+	return &bundle.Concept{
+		ID:   "metrics/large-doc",
+		Path: "metrics/large-doc.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Metric",
+			Title: "Large Doc",
+		},
+		Body: sb.String(),
+	}
+}
+
+func notionBlocksToChildrenJSON(t testing.TB, concept *bundle.Concept) []map[string]any {
+	t.Helper()
+	blocks, err := buildNotionBlocks(concept)
+	if err != nil {
+		t.Fatalf("buildNotionBlocks failed: %v", err)
+	}
+	out := make([]map[string]any, 0, len(blocks))
+	for i, blk := range blocks {
+		id := fmt.Sprintf("blk-%02d", i)
+		switch b := blk.(type) {
+		case notionapi.CodeBlock:
+			rts := make([]map[string]any, 0, len(b.Code.RichText))
+			for _, rt := range b.Code.RichText {
+				content := ""
+				if rt.Text != nil {
+					content = rt.Text.Content
+				}
+				rts = append(rts, map[string]any{
+					"type":       "text",
+					"plain_text": content,
+					"text":       map[string]any{"content": content},
+				})
+			}
+			out = append(out, map[string]any{
+				"object":           "block",
+				"id":               id,
+				"type":             "code",
+				"last_edited_time": "2026-11-14T10:00:00Z",
+				"code": map[string]any{
+					"language":  b.Code.Language,
+					"rich_text": rts,
+				},
+			})
+		case notionapi.ParagraphBlock:
+			rts := make([]map[string]any, 0, len(b.Paragraph.RichText))
+			for _, rt := range b.Paragraph.RichText {
+				content := ""
+				if rt.Text != nil {
+					content = rt.Text.Content
+				}
+				rts = append(rts, map[string]any{
+					"type":       "text",
+					"plain_text": content,
+					"text":       map[string]any{"content": content},
+				})
+			}
+			out = append(out, map[string]any{
+				"object":           "block",
+				"id":               id,
+				"type":             "paragraph",
+				"last_edited_time": "2026-11-14T10:00:00Z",
+				"paragraph": map[string]any{
+					"rich_text": rts,
+				},
+			})
+		default:
+			t.Fatalf("unexpected block type %T", blk)
+		}
+	}
+	return out
+}
+
+func BenchmarkNotionUpdatePage20Blocks(b *testing.B) {
+	const simulatedLatency = 20 * time.Millisecond
+
+	initialConcept := make20BlockNotionConcept(-1, "")
+	updatedConcept := make20BlockNotionConcept(5, "updated-paragraph-5-")
+	existingChildren := notionBlocksToChildrenJSON(b, initialConcept)
+	if len(existingChildren) != 20 {
+		b.Fatalf("expected 20 blocks, got %d", len(existingChildren))
+	}
+
+	desiredBlocks, err := buildNotionBlocks(updatedConcept)
+	if err != nil {
+		b.Fatalf("buildNotionBlocks failed: %v", err)
+	}
+
+	var totalReqs atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		totalReqs.Add(1)
+		time.Sleep(simulatedLatency)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-20/children":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":   "list",
+				"results":  existingChildren,
+				"has_more": false,
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/blocks/page-20/children":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"results": []map[string]any{
+					{
+						"object":           "block",
+						"id":               "blk-new",
+						"type":             "paragraph",
+						"last_edited_time": "2026-11-14T12:00:00Z",
+						"paragraph":        map[string]any{"rich_text": []any{}},
+					},
+				},
+			})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/blocks/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":           "block",
+				"id":               id,
+				"type":             "paragraph",
+				"last_edited_time": "2026-11-14T12:00:00Z",
+				"paragraph":        map[string]any{"rich_text": []any{}},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/blocks/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":           "block",
+				"id":               id,
+				"type":             "paragraph",
+				"archived":         true,
+				"last_edited_time": "2026-11-14T12:00:00Z",
+				"paragraph":        map[string]any{"rich_text": []any{}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/pages/page-20":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":           "page",
+				"id":               "page-20",
+				"last_edited_time": "2026-11-14T12:00:00Z",
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	sm := NewStateManager(b.TempDir())
+	nc := NewNotionConnector(sm)
+	nc.client = newRateLimitedClient(server.Client(), 3.0)
+	cfg := &Config{}
+	cfg.Connectors.Notion = &NotionConfig{
+		Token:    "tok",
+		ParentID: "parent-1",
+		BaseURL:  server.URL + "/v1",
+	}
+	if err := nc.Initialize(context.Background(), cfg); err != nil {
+		b.Fatalf("Initialize failed: %v", err)
+	}
+
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := nc.updatePage(context.Background(), "page-20", desiredBlocks); err != nil {
+			b.Fatalf("updatePage failed: %v", err)
+		}
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(totalReqs.Load())/float64(b.N), "reqs/op")
+}
+
+func TestNotionUpdatePageInPlaceDiff(t *testing.T) {
+	initialConcept := make20BlockNotionConcept(-1, "")
+	updatedConcept := make20BlockNotionConcept(5, "updated-paragraph-5-")
+	existingChildren := notionBlocksToChildrenJSON(t, initialConcept)
+	if len(existingChildren) != 20 {
+		t.Fatalf("expected 20 blocks, got %d", len(existingChildren))
+	}
+
+	var (
+		listReqs    atomic.Int32
+		updateReqs  atomic.Int32
+		appendReqs  atomic.Int32
+		deleteReqs  atomic.Int32
+		pageGetReqs atomic.Int32
+		updatedMu   sync.Mutex
+		updatedIDs  []string
+	)
+
+	const updatedRev = "2026-11-14T12:34:56Z"
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-20/children":
+			listReqs.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":   "list",
+				"results":  existingChildren,
+				"has_more": false,
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/blocks/page-20/children":
+			appendReqs.Add(1)
+			http.Error(w, "unexpected append", http.StatusInternalServerError)
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+			updateReqs.Add(1)
+			id := strings.TrimPrefix(r.URL.Path, "/v1/blocks/")
+			updatedMu.Lock()
+			updatedIDs = append(updatedIDs, id)
+			updatedMu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":           "block",
+				"id":               id,
+				"type":             "paragraph",
+				"last_edited_time": updatedRev,
+				"paragraph":        map[string]any{"rich_text": []any{}},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+			deleteReqs.Add(1)
+			http.Error(w, "unexpected delete", http.StatusInternalServerError)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/pages/page-20":
+			pageGetReqs.Add(1)
+			http.Error(w, "unexpected page get", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	sm := NewStateManager(t.TempDir())
+	sm.SetExternalID(updatedConcept.ID, "notion", "page-20")
+	nc := NewNotionConnector(sm)
+	nc.client = newRateLimitedClient(server.Client(), 0)
+	cfg := &Config{}
+	cfg.Connectors.Notion = &NotionConfig{
+		Token:    "tok",
+		ParentID: "parent-1",
+		BaseURL:  server.URL + "/v1",
+	}
+	if err := nc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+
+	if err := nc.Push(context.Background(), []*bundle.Concept{updatedConcept}); err != nil {
+		t.Fatalf("Push failed: %v", err)
+	}
+
+	if got := listReqs.Load(); got != 1 {
+		t.Errorf("expected 1 GetChildren request, got %d", got)
+	}
+	if got := updateReqs.Load(); got > 1 || got != 1 {
+		t.Errorf("expected exactly 1 Block.Update request, got %d", got)
+	}
+	if got := appendReqs.Load(); got != 0 {
+		t.Errorf("expected 0 Block.AppendChildren requests, got %d", got)
+	}
+	if got := deleteReqs.Load(); got != 0 {
+		t.Errorf("expected 0 Block.Delete requests, got %d", got)
+	}
+	if got := pageGetReqs.Load(); got != 0 {
+		t.Errorf("expected 0 Page.Get requests, got %d", got)
+	}
+	if len(updatedIDs) != 1 || updatedIDs[0] != "blk-06" {
+		t.Errorf("expected only blk-06 to be updated, got %v", updatedIDs)
+	}
+	if rev := sm.GetRemoteRevision(updatedConcept.ID, "notion"); rev != updatedRev {
+		t.Errorf("expected remote revision %q, got %q", updatedRev, rev)
+	}
+	wantHash, _ := HashConcept(updatedConcept)
+	if gotHash := sm.GetContentHash(updatedConcept.ID, "notion"); gotHash != wantHash {
+		t.Errorf("expected content hash %q, got %q", wantHash, gotHash)
+	}
+}
+
+func TestNotionUpdatePageTypeMismatchFallback(t *testing.T) {
+	desiredConcept := &bundle.Concept{
+		ID:          "metrics/fallback",
+		Path:        "metrics/fallback.md",
+		Frontmatter: bundle.Frontmatter{Type: "Metric", Title: "Fallback"},
+		Body:        "Paragraph body",
+	}
+	desiredBlocks, err := buildNotionBlocks(desiredConcept)
+	if err != nil {
+		t.Fatalf("buildNotionBlocks failed: %v", err)
+	}
+
+	// Build 8 existing blocks with a mismatched heading_1 block at index 1.
+	existingChildren := make([]map[string]any, 0, 8)
+	existingChildren = append(existingChildren, map[string]any{
+		"object":           "block",
+		"id":               "old-0",
+		"type":             "code",
+		"last_edited_time": "2026-11-14T10:00:00Z",
+		"code":             map[string]any{"language": "yaml", "rich_text": []any{}},
+	})
+	existingChildren = append(existingChildren, map[string]any{
+		"object":           "block",
+		"id":               "old-1",
+		"type":             "heading_1",
+		"last_edited_time": "2026-11-14T10:00:00Z",
+		"heading_1":        map[string]any{"rich_text": []map[string]any{{"type": "text", "plain_text": "Manual Heading"}}},
+	})
+	for i := 2; i < 8; i++ {
+		existingChildren = append(existingChildren, map[string]any{
+			"object":           "block",
+			"id":               fmt.Sprintf("old-%d", i),
+			"type":             "paragraph",
+			"last_edited_time": "2026-11-14T10:00:00Z",
+			"paragraph":        map[string]any{"rich_text": []map[string]any{{"type": "text", "plain_text": fmt.Sprintf("old %d", i)}}},
+		})
+	}
+
+	var (
+		appendCompleted atomic.Bool
+		deleteBeforeApp atomic.Bool
+		updateReqs      atomic.Int32
+		appendReqs      atomic.Int32
+		deleteReqs      atomic.Int32
+		pageGetReqs     atomic.Int32
+		inFlightDeletes atomic.Int32
+		maxDeletes      atomic.Int32
+	)
+
+	const (
+		appendRev = "2026-11-14T12:00:00Z"
+		deleteRev = "2026-11-14T12:00:05Z"
+	)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-mm/children":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":   "list",
+				"results":  existingChildren,
+				"has_more": false,
+			})
+		case r.Method == http.MethodPatch && r.URL.Path == "/v1/blocks/page-mm/children":
+			appendReqs.Add(1)
+			appendCompleted.Store(true)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"results": []map[string]any{
+					{
+						"object":           "block",
+						"id":               "new-0",
+						"type":             "code",
+						"last_edited_time": appendRev,
+						"code":             map[string]any{"language": "yaml", "rich_text": []any{}},
+					},
+				},
+			})
+		case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+			updateReqs.Add(1)
+			http.Error(w, "unexpected block update during fallback", http.StatusInternalServerError)
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+			if !appendCompleted.Load() {
+				deleteBeforeApp.Store(true)
+			}
+			cur := inFlightDeletes.Add(1)
+			for {
+				prev := maxDeletes.Load()
+				if cur <= prev || maxDeletes.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(25 * time.Millisecond)
+			inFlightDeletes.Add(-1)
+			deleteReqs.Add(1)
+			id := strings.TrimPrefix(r.URL.Path, "/v1/blocks/")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object":           "block",
+				"id":               id,
+				"type":             "paragraph",
+				"archived":         true,
+				"last_edited_time": deleteRev,
+				"paragraph":        map[string]any{"rich_text": []any{}},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/pages/page-mm":
+			pageGetReqs.Add(1)
+			http.Error(w, "unexpected page get", http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	nc := NewNotionConnector(NewStateManager(t.TempDir()))
+	nc.client = newRateLimitedClient(server.Client(), 0)
+	cfg := &Config{}
+	cfg.Connectors.Notion = &NotionConfig{
+		Token:    "tok",
+		ParentID: "parent-1",
+		BaseURL:  server.URL + "/v1",
+	}
+	if err := nc.Initialize(context.Background(), cfg); err != nil {
+		t.Fatalf("Initialize failed: %v", err)
+	}
+
+	rev, err := nc.updatePage(context.Background(), "page-mm", desiredBlocks)
+	if err != nil {
+		t.Fatalf("updatePage failed: %v", err)
+	}
+
+	if deleteBeforeApp.Load() {
+		t.Errorf("expected all new blocks to be appended before any old block is deleted")
+	}
+	if got := updateReqs.Load(); got != 0 {
+		t.Errorf("expected 0 Block.Update requests on fallback, got %d", got)
+	}
+	if got := appendReqs.Load(); got != 1 {
+		t.Errorf("expected 1 Block.AppendChildren request on fallback, got %d", got)
+	}
+	if got := deleteReqs.Load(); got != 8 {
+		t.Errorf("expected 8 Block.Delete requests on fallback, got %d", got)
+	}
+	if got := pageGetReqs.Load(); got != 0 {
+		t.Errorf("expected 0 Page.Get requests when mutation responses include timestamps, got %d", got)
+	}
+	if peak := maxDeletes.Load(); peak < 2 || peak > notionMaxConcurrentOps {
+		t.Errorf("expected concurrent delete peak between 2 and %d, got %d", notionMaxConcurrentOps, peak)
+	}
+	if rev != deleteRev {
+		t.Errorf("expected latest mutation revision %q, got %q", deleteRev, rev)
+	}
+}
+
+func TestNotionUpdatePageEdgeCases(t *testing.T) {
+	t.Run("surplus_delete_error_warns_without_failing", func(t *testing.T) {
+		desiredConcept := &bundle.Concept{
+			ID:          "metrics/shrink",
+			Path:        "metrics/shrink.md",
+			Frontmatter: bundle.Frontmatter{Type: "Metric", Title: "Shrink"},
+			Body:        "Short body",
+		}
+		existingChildren := notionBlocksToChildrenJSON(t, desiredConcept)
+		for i := range 4 {
+			existingChildren = append(existingChildren, map[string]any{
+				"object":           "block",
+				"id":               fmt.Sprintf("surplus-%d", i),
+				"type":             "paragraph",
+				"last_edited_time": "2026-11-14T10:00:00Z",
+				"paragraph":        map[string]any{"rich_text": []map[string]any{{"type": "text", "plain_text": "extra"}}},
+			})
+		}
+		desiredBlocks, err := buildNotionBlocks(desiredConcept)
+		if err != nil {
+			t.Fatalf("buildNotionBlocks failed: %v", err)
+		}
+
+		var deleteReqs atomic.Int32
+		const deleteRev = "2026-11-14T13:00:00Z"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-shrink/children":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object":   "list",
+					"results":  existingChildren,
+					"has_more": false,
+				})
+			case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+				deleteReqs.Add(1)
+				id := strings.TrimPrefix(r.URL.Path, "/v1/blocks/")
+				if id == "surplus-1" {
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]any{"object": "error", "status": 500, "message": "boom"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object":           "block",
+					"id":               id,
+					"type":             "paragraph",
+					"archived":         true,
+					"last_edited_time": deleteRev,
+					"paragraph":        map[string]any{"rich_text": []any{}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(NewStateManager(t.TempDir()))
+		nc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{Token: "tok", ParentID: "p1", BaseURL: server.URL + "/v1"}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		rev, err := nc.updatePage(context.Background(), "page-shrink", desiredBlocks)
+		if err != nil {
+			t.Fatalf("expected updatePage to succeed despite individual delete error, got %v", err)
+		}
+		if got := deleteReqs.Load(); got != 4 {
+			t.Errorf("expected 4 surplus delete attempts, got %d", got)
+		}
+		if rev != deleteRev {
+			t.Errorf("expected revision %q, got %q", deleteRev, rev)
+		}
+	})
+
+	t.Run("update_error_aborts_and_preserves_content_hash", func(t *testing.T) {
+		initialConcept := make20BlockNotionConcept(-1, "")
+		existingChildren := notionBlocksToChildrenJSON(t, initialConcept)
+		// Modify multiple paragraphs by changing all text.
+		var sb strings.Builder
+		for i := range 19 {
+			prefix := fmt.Sprintf("changed-%02d-", i)
+			sb.WriteString(prefix + strings.Repeat("z", notionMaxRichText-len(prefix)))
+		}
+		updatedConcept := &bundle.Concept{
+			ID:          initialConcept.ID,
+			Path:        initialConcept.Path,
+			Frontmatter: initialConcept.Frontmatter,
+			Body:        sb.String(),
+		}
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-err/children":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object":   "list",
+					"results":  existingChildren,
+					"has_more": false,
+				})
+			case r.Method == http.MethodPatch && strings.HasPrefix(r.URL.Path, "/v1/blocks/"):
+				w.WriteHeader(http.StatusInternalServerError)
+				_ = json.NewEncoder(w).Encode(map[string]any{"object": "error", "status": 500, "message": "update failed"})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer server.Close()
+
+		sm := NewStateManager(t.TempDir())
+		sm.SetExternalID(updatedConcept.ID, "notion", "page-err")
+		sm.SetContentHash(updatedConcept.ID, "notion", "old-hash")
+		nc := NewNotionConnector(sm)
+		nc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{Token: "tok", ParentID: "p1", BaseURL: server.URL + "/v1"}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		if err := nc.Push(context.Background(), []*bundle.Concept{updatedConcept}); err != nil {
+			t.Fatalf("Push returned unexpected error: %v", err)
+		}
+		if got := sm.GetContentHash(updatedConcept.ID, "notion"); got != "old-hash" {
+			t.Errorf("expected content hash to remain 'old-hash' on Block.Update failure, got %q", got)
+		}
+	})
+
+	t.Run("noop_update_falls_back_to_page_get", func(t *testing.T) {
+		concept := &bundle.Concept{
+			ID:          "metrics/noop",
+			Path:        "metrics/noop.md",
+			Frontmatter: bundle.Frontmatter{Type: "Metric", Title: "Noop"},
+			Body:        "Unchanged body",
+		}
+		existingChildren := notionBlocksToChildrenJSON(t, concept)
+		desiredBlocks, err := buildNotionBlocks(concept)
+		if err != nil {
+			t.Fatalf("buildNotionBlocks failed: %v", err)
+		}
+
+		var pageGetReqs atomic.Int32
+		const pageRev = "2026-11-14T14:00:00Z"
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-noop/children":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object":   "list",
+					"results":  existingChildren,
+					"has_more": false,
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/v1/pages/page-noop":
+				pageGetReqs.Add(1)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object":           "page",
+					"id":               "page-noop",
+					"last_edited_time": pageRev,
+				})
+			default:
+				http.Error(w, "unexpected request: "+r.Method+" "+r.URL.Path, http.StatusInternalServerError)
+			}
+		}))
+		defer server.Close()
+
+		nc := NewNotionConnector(NewStateManager(t.TempDir()))
+		nc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Notion = &NotionConfig{Token: "tok", ParentID: "p1", BaseURL: server.URL + "/v1"}
+		if err := nc.Initialize(context.Background(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		rev, err := nc.updatePage(context.Background(), "page-noop", desiredBlocks)
+		if err != nil {
+			t.Fatalf("updatePage failed: %v", err)
+		}
+		if got := pageGetReqs.Load(); got != 1 {
+			t.Errorf("expected 1 Page.Get fallback request when no mutations occurred, got %d", got)
+		}
+		if rev != pageRev {
+			t.Errorf("expected revision %q from Page.Get fallback, got %q", pageRev, rev)
 		}
 	})
 }

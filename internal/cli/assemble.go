@@ -20,7 +20,7 @@ var (
 	assembleStderr io.Writer = os.Stderr
 )
 
-// RunAssemble processes a concept ID and assembles its surrounding context based on a bundle graph.
+// RunAssemble processes one or more concept IDs and assembles their surrounding context based on a bundle graph.
 func RunAssemble(args []string) error {
 	defaults := assembly.DefaultOptions()
 	fs := flag.NewFlagSet("assemble", flag.ContinueOnError)
@@ -32,6 +32,9 @@ func RunAssemble(args []string) error {
 	direction := fs.String("direction", string(defaults.Direction), "Link traversal direction: 'outbound', 'inbound', or 'bidirectional'")
 	format := fs.String("format", defaults.Format, "Output format: 'xml' or 'markdown'")
 	monitor := fs.Bool("monitor", false, "Display visual feedback showing context window consumption")
+	var quiet bool
+	fs.BoolVar(&quiet, "quiet", false, "Suppress summary output on stderr")
+	fs.BoolVar(&quiet, "q", false, "Alias for --quiet")
 	var outputPath string
 	fs.StringVar(&outputPath, "output", "", "Write assembled context to a file path (use '-' for stdout)")
 	fs.StringVar(&outputPath, "o", "", "Alias for --output")
@@ -47,9 +50,8 @@ func RunAssemble(args []string) error {
 	}
 
 	if len(positional) < 1 {
-		return fmt.Errorf("start Concept ID is required. Usage: okf assemble <concept-id> [flags]")
+		return fmt.Errorf("start Concept ID is required. Usage: okf assemble <concept-id> [concept-id...] [flags]")
 	}
-	startID := positional[0]
 
 	setFlags := flagSetMap(fs)
 
@@ -191,13 +193,9 @@ func RunAssemble(args []string) error {
 
 	g := assembly.BuildGraph(b)
 
-	res, err := assembly.AssembleContext(g, startID, opts)
+	res, err := assembly.AssembleContextMulti(g, positional, opts)
 	if err != nil {
 		return fmt.Errorf("failed to assemble context: %w", err)
-	}
-
-	if monitorVal {
-		renderTokenMonitor(assembleStderr, opts.MaxTokens, res)
 	}
 
 	if *copyFlag {
@@ -206,15 +204,64 @@ func RunAssemble(args []string) error {
 		}
 	}
 
-	if outputPath != "" && outputPath != "-" {
+	wroteFile := outputPath != "" && outputPath != "-"
+	if wroteFile {
 		if err := os.WriteFile(outputPath, []byte(res.Context), 0644); err != nil {
 			return fmt.Errorf("failed to write output file %q: %w", outputPath, err)
 		}
-		return nil
 	}
 
-	fmt.Fprintln(assembleStdout, res.Context)
+	if monitorVal {
+		renderTokenMonitor(assembleStderr, opts.MaxTokens, res)
+	}
+
+	if !quiet {
+		renderAssemblySummary(assembleStderr, res, outputPath, *copyFlag)
+	}
+
+	if !wroteFile {
+		fmt.Fprintln(assembleStdout, res.Context)
+	}
 	return nil
+}
+
+func pluralizeConcept(n int) string {
+	if n == 1 {
+		return "concept"
+	}
+	return "concepts"
+}
+
+func renderAssemblySummary(w io.Writer, res *assembly.AssemblyResult, outputPath string, copied bool) {
+	enc := res.Encoding
+	if enc == "" {
+		enc = assembly.DefaultTokenEncoding
+	}
+
+	dest := "output: stdout"
+	if outputPath != "" && outputPath != "-" {
+		dest = fmt.Sprintf("wrote to %s", outputPath)
+	}
+
+	parts := []string{
+		fmt.Sprintf("Assembled %d %s", len(res.Nodes), pluralizeConcept(len(res.Nodes))),
+		fmt.Sprintf("%d tokens (%s)", res.TotalTokens, enc),
+		fmt.Sprintf("%d chars", res.TotalCharacters),
+		dest,
+	}
+	if copied {
+		parts = append(parts, "copied to clipboard")
+	}
+	fmt.Fprintln(w, strings.Join(parts, " | "))
+
+	if res.Truncated {
+		fmt.Fprintf(w, "Warning: context truncated (%s); omitted %d %s: %s\n",
+			res.TruncationReason,
+			len(res.OmittedNodes),
+			pluralizeConcept(len(res.OmittedNodes)),
+			strings.Join(res.OmittedNodes, ", "),
+		)
+	}
 }
 
 func renderTokenMonitor(w io.Writer, maxTokens int, res *assembly.AssemblyResult) {
@@ -254,5 +301,14 @@ func renderTokenMonitor(w io.Writer, maxTokens int, res *assembly.AssemblyResult
 	totalEmpty := barWidth - totalFilled
 
 	totalBar := strings.Repeat("█", totalFilled) + strings.Repeat("░", totalEmpty)
-	fmt.Fprintf(w, "%-20s [%s] %d tokens (%.1f%%)\n\n", "Total", totalBar, res.TotalTokens, totalPct*100)
+	fmt.Fprintf(w, "%-20s [%s] %d tokens (%.1f%%)\n", "Total", totalBar, res.TotalTokens, totalPct*100)
+	if res.Truncated {
+		fmt.Fprintf(w, "Truncated (%s): omitted %d %s (%s)\n",
+			res.TruncationReason,
+			len(res.OmittedNodes),
+			pluralizeConcept(len(res.OmittedNodes)),
+			strings.Join(res.OmittedNodes, ", "),
+		)
+	}
+	fmt.Fprintln(w)
 }

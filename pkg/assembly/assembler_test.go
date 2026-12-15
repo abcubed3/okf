@@ -1,8 +1,10 @@
 package assembly
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -854,5 +856,216 @@ func TestAssembleContext_CustomCounterAndHeuristicTraversalOrder(t *testing.T) {
 		TokenCounter: failing,
 	}); err == nil || !strings.Contains(err.Error(), "synthetic tokenizer failure") {
 		t.Errorf("expected synthetic tokenizer failure, got %v", err)
+	}
+}
+
+func buildTruncationTestGraph() *ConceptGraph {
+	b := bundle.NewBundle("/mock/path")
+	b.Concepts["concepts/a"] = &bundle.Concept{
+		ID:   "concepts/a",
+		Path: "concepts/a.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Concept",
+			Title: "Alpha",
+		},
+		Body: "Alpha links to [Beta](b.md) and [Gamma](c.md).",
+	}
+	b.Concepts["concepts/b"] = &bundle.Concept{
+		ID:   "concepts/b",
+		Path: "concepts/b.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Concept",
+			Title: "Beta",
+		},
+		Body: "Beta links to [Delta](d.md).",
+	}
+	b.Concepts["concepts/c"] = &bundle.Concept{
+		ID:   "concepts/c",
+		Path: "concepts/c.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Concept",
+			Title: "Gamma",
+		},
+		Body: "Gamma body text.",
+	}
+	b.Concepts["concepts/d"] = &bundle.Concept{
+		ID:   "concepts/d",
+		Path: "concepts/d.md",
+		Frontmatter: bundle.Frontmatter{
+			Type:  "Concept",
+			Title: "Delta",
+		},
+		Body: "Delta body text.",
+	}
+	return BuildGraph(b)
+}
+
+func TestAssembleContext_TruncationMetadataAndOmittedOrder(t *testing.T) {
+	g := buildTruncationTestGraph()
+
+	// Non-truncated assembly omits truncation fields in JSON and leaves Truncated false
+	fullRes, err := AssembleContext(g, "concepts/a", AssemblyOptions{
+		MaxDepth:  2,
+		Direction: DirectionOutbound,
+		Format:    "markdown",
+	})
+	if err != nil {
+		t.Fatalf("full AssembleContext failed: %v", err)
+	}
+	if fullRes.Truncated || fullRes.TruncationReason != "" || len(fullRes.OmittedNodes) != 0 {
+		t.Errorf("expected non-truncated result, got Truncated=%v Reason=%q Omitted=%v",
+			fullRes.Truncated, fullRes.TruncationReason, fullRes.OmittedNodes)
+	}
+	rawFull, err := json.Marshal(fullRes)
+	if err != nil {
+		t.Fatalf("json.Marshal(fullRes) failed: %v", err)
+	}
+	if strings.Contains(string(rawFull), "truncated") || strings.Contains(string(rawFull), "truncationReason") || strings.Contains(string(rawFull), "omittedNodes") {
+		t.Errorf("expected omitempty to hide truncation fields when not truncated, got %s", string(rawFull))
+	}
+
+	// Token truncation: custom counter gives 10 tokens per concept; budget 15 fits only concepts/a,
+	// leaving queued BFS neighbors [concepts/b, concepts/c] omitted in exact queue order.
+	tokRes, err := AssembleContext(g, "concepts/a", AssemblyOptions{
+		MaxDepth:     2,
+		MaxTokens:    15,
+		Direction:    DirectionOutbound,
+		Format:       "markdown",
+		TokenCounter: &customTestCounter{name: "fixed-10", perCall: 10},
+	})
+	if err != nil {
+		t.Fatalf("token-truncated AssembleContext failed: %v", err)
+	}
+	if !tokRes.Truncated {
+		t.Errorf("expected Truncated=true on MaxTokens overflow")
+	}
+	if tokRes.TruncationReason != "max_tokens" {
+		t.Errorf("TruncationReason = %q, want %q", tokRes.TruncationReason, "max_tokens")
+	}
+	wantOmitted := []string{"concepts/b", "concepts/c"}
+	if !slices.Equal(tokRes.OmittedNodes, wantOmitted) {
+		t.Errorf("OmittedNodes = %v, want %v", tokRes.OmittedNodes, wantOmitted)
+	}
+	rawTrunc, err := json.Marshal(tokRes)
+	if err != nil {
+		t.Fatalf("json.Marshal(tokRes) failed: %v", err)
+	}
+	if !strings.Contains(string(rawTrunc), `"truncated":true`) ||
+		!strings.Contains(string(rawTrunc), `"truncationReason":"max_tokens"`) ||
+		!strings.Contains(string(rawTrunc), `"omittedNodes":["concepts/b","concepts/c"]`) {
+		t.Errorf("unexpected truncated JSON payload: %s", string(rawTrunc))
+	}
+
+	// Character truncation: budget fits concepts/a and concepts/b, stops at concepts/c,
+	// leaving queued [concepts/c, concepts/d] omitted in BFS order.
+	twoNodesRes, err := AssembleContext(g, "concepts/a", AssemblyOptions{
+		MaxDepth:     2,
+		MaxTokens:    20,
+		Direction:    DirectionOutbound,
+		Format:       "markdown",
+		TokenCounter: &customTestCounter{name: "fixed-10", perCall: 10},
+	})
+	if err != nil {
+		t.Fatalf("two-node AssembleContext failed: %v", err)
+	}
+	if len(twoNodesRes.Nodes) != 2 {
+		t.Fatalf("expected 2 nodes, got %d", len(twoNodesRes.Nodes))
+	}
+	charRes, err := AssembleContext(g, "concepts/a", AssemblyOptions{
+		MaxDepth:      2,
+		MaxCharacters: twoNodesRes.TotalCharacters,
+		Direction:     DirectionOutbound,
+		Format:        "markdown",
+	})
+	if err != nil {
+		t.Fatalf("char-truncated AssembleContext failed: %v", err)
+	}
+	if !charRes.Truncated {
+		t.Errorf("expected Truncated=true on MaxCharacters overflow")
+	}
+	if charRes.TruncationReason != "max_chars" {
+		t.Errorf("TruncationReason = %q, want %q", charRes.TruncationReason, "max_chars")
+	}
+	wantCharOmitted := []string{"concepts/c", "concepts/d"}
+	if !slices.Equal(charRes.OmittedNodes, wantCharOmitted) {
+		t.Errorf("OmittedNodes = %v, want %v", charRes.OmittedNodes, wantCharOmitted)
+	}
+}
+
+func TestAssembleContextMulti_SeedsDeduplicationAndWrapperOverflow(t *testing.T) {
+	g := buildTruncationTestGraph()
+
+	// Empty seeds error
+	if _, err := AssembleContextMulti(g, nil, DefaultOptions()); err == nil {
+		t.Errorf("expected error for empty startIDs, got nil")
+	}
+
+	// Missing seed error (even if first seed exists)
+	if _, err := AssembleContextMulti(g, []string{"concepts/a", "concepts/missing"}, DefaultOptions()); err == nil ||
+		!strings.Contains(err.Error(), `starting concept "concepts/missing" not found in graph`) {
+		t.Errorf("expected missing seed error, got %v", err)
+	}
+
+	// Multi-seed deduplication in input order at depth 0
+	res, err := AssembleContextMulti(g, []string{"concepts/d", "concepts/c", "concepts/d", "concepts/c"}, AssemblyOptions{
+		MaxDepth:  0,
+		Direction: DirectionOutbound,
+		Format:    "markdown",
+	})
+	if err != nil {
+		t.Fatalf("AssembleContextMulti failed: %v", err)
+	}
+	if res.Truncated {
+		t.Errorf("expected non-truncated result, got Truncated=true (%s)", res.TruncationReason)
+	}
+	gotIDs := make([]string, 0, len(res.Nodes))
+	for _, n := range res.Nodes {
+		gotIDs = append(gotIDs, n.ID)
+	}
+	wantIDs := []string{"concepts/d", "concepts/c"}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Errorf("included node IDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	// Multi-seed with depth 1 traverses neighbors without re-adding already-seeded nodes
+	resDepth1, err := AssembleContextMulti(g, []string{"concepts/a", "concepts/b", "concepts/a"}, AssemblyOptions{
+		MaxDepth:  1,
+		Direction: DirectionOutbound,
+		Format:    "markdown",
+	})
+	if err != nil {
+		t.Fatalf("AssembleContextMulti depth 1 failed: %v", err)
+	}
+	gotDepth1 := make([]string, 0, len(resDepth1.Nodes))
+	for _, n := range resDepth1.Nodes {
+		gotDepth1 = append(gotDepth1, n.ID)
+	}
+	wantDepth1 := []string{"concepts/a", "concepts/b", "concepts/c", "concepts/d"}
+	if !slices.Equal(gotDepth1, wantDepth1) {
+		t.Errorf("depth 1 multi-seed node IDs = %v, want %v", gotDepth1, wantDepth1)
+	}
+
+	// XML wrapper overflow lists all unique seeds in input order
+	wrapRes, err := AssembleContextMulti(g, []string{"concepts/d", "concepts/a", "concepts/d"}, AssemblyOptions{
+		MaxDepth:  2,
+		MaxTokens: 1,
+		Direction: DirectionOutbound,
+		Format:    "xml",
+	})
+	if err != nil {
+		t.Fatalf("XML wrapper overflow AssembleContextMulti failed: %v", err)
+	}
+	if !wrapRes.Truncated {
+		t.Errorf("expected Truncated=true on XML wrapper overflow")
+	}
+	if wrapRes.TruncationReason != "max_tokens" {
+		t.Errorf("TruncationReason = %q, want %q", wrapRes.TruncationReason, "max_tokens")
+	}
+	if wrapRes.Context != "" || len(wrapRes.Nodes) != 0 {
+		t.Errorf("expected empty context and 0 nodes on wrapper overflow, got %d nodes", len(wrapRes.Nodes))
+	}
+	wantWrapOmitted := []string{"concepts/d", "concepts/a"}
+	if !slices.Equal(wrapRes.OmittedNodes, wantWrapOmitted) {
+		t.Errorf("wrapper overflow OmittedNodes = %v, want %v", wrapRes.OmittedNodes, wantWrapOmitted)
 	}
 }

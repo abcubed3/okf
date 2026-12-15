@@ -4,9 +4,14 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
+
+permissions:
+  contents: read
 
 jobs:
   build-and-test:
@@ -36,13 +41,26 @@ jobs:
         run: task test
 
       - name: Test Installer
-        run: sh ./scripts/test_install.sh
+        run: |
+          sh ./scripts/test_install.sh
+          sh ./scripts/test_dispatch_site_installer.sh
 
       - name: Run Build
         run: task build
 
       - name: Run Benchmarks
         run: task benchmark
+
+      - name: Dispatch Installer Update to okf-site
+        if: >-
+          github.event_name == 'push' &&
+          github.repository == 'abcubed3/okf' &&
+          (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+        env:
+          # Fine-grained PAT or GitHub App token scoped to contents: write on abcubed3/okf-site only.
+          OKF_SITE_DISPATCH_TOKEN: ${{ secrets.OKF_SITE_DISPATCH_TOKEN }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+        run: sh ./scripts/dispatch_site_installer.sh
 
       # - name: Test Local GitHub Action
       #   uses: ./

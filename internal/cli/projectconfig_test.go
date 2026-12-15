@@ -134,7 +134,7 @@ assemble:
 	if strings.Contains(stdout2.String(), "Beta body text.") {
 		t.Errorf("expected --depth=0 to exclude Beta, got:\n%s", stdout2.String())
 	}
-	if stderr2.Len() != 0 {
+	if strings.Contains(stderr2.String(), "Token Budget Monitor") {
 		t.Errorf("expected --monitor=false to suppress stderr monitor, got:\n%s", stderr2.String())
 	}
 }
