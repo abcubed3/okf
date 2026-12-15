@@ -16,6 +16,7 @@ import (
 	"github.com/abcubed3/okf/pkg/config"
 	"github.com/abcubed3/okf/pkg/hubclient"
 	"github.com/abcubed3/okf/pkg/parser"
+	"github.com/abcubed3/okf/pkg/projectconfig"
 	"github.com/abcubed3/okf/pkg/validator"
 )
 
@@ -167,14 +168,20 @@ func RunLint(args []string) error {
 	strict := false
 	migrateV03 := false
 	dryRun := false
+	configPath := ""
+	noGitignore := false
+	var ignorePatterns stringSliceFlag
 	format := "text"
 
 	fs := flag.NewFlagSet("lint", flag.ContinueOnError)
-	fs.StringVar(&host, "host", "", "OKF Hub host URL for remote resolution (overrides OKF_HUB_HOST and ~/.okf/config.json)")
+	fs.StringVar(&host, "host", "", "OKF Hub host URL for remote resolution (overrides okf.yaml, OKF_HUB_HOST, and ~/.okf/config.json)")
 	fs.StringVar(&apiKey, "api-key", "", "OKF Hub API Key for remote resolution")
 	fs.BoolVar(&strict, "strict", false, "Treat validation warnings as errors")
 	fs.BoolVar(&migrateV03, "migrate-v03", false, "Migrate bundle in-place to OKF v0.3 conformance before linting")
 	fs.BoolVar(&dryRun, "dry-run", false, "Preview --migrate-v03 changes without writing files to disk")
+	fs.StringVar(&configPath, "config", "", "Path to okf.yaml project configuration file")
+	fs.Var(&ignorePatterns, "ignore", "Additional gitignore-style pattern to exclude (repeatable)")
+	fs.BoolVar(&noGitignore, "no-gitignore", false, "Disable .gitignore matching during bundle traversal")
 	fs.StringVar(&format, "format", "text", "Output format: text, json, or sarif")
 	positional, err := parseFlagsInterspersed(fs, args)
 	if err != nil {
@@ -189,14 +196,19 @@ func RunLint(args []string) error {
 	}
 	structured := format == "json" || format == "sarif"
 
-	host = config.GetHost(host)
-	if _, err := hubclient.ValidateHubHostURL(host); err != nil {
-		return err
-	}
-	apiKey = config.GetAPIKey(apiKey)
-
-	if len(positional) > 0 {
+	setFlags := flagSetMap(fs)
+	bundleExplicit := len(positional) > 0
+	var projCfg *projectconfig.Config
+	if bundleExplicit {
 		bundlePath = positional[0]
+	} else {
+		projCfg, err = projectconfig.Load(".", configPath)
+		if err != nil {
+			return err
+		}
+		if projCfg.Bundle != "" {
+			bundlePath = projCfg.ResolvePath(projCfg.Bundle)
+		}
 	}
 
 	localPath, cleanup, err := parser.ResolvePath(bundlePath)
@@ -213,11 +225,33 @@ func RunLint(args []string) error {
 		return fmt.Errorf("failed to resolve absolute path: %w", err)
 	}
 
+	if projCfg == nil {
+		projCfg, err = projectconfig.Load(absPath, configPath)
+		if err != nil {
+			return err
+		}
+	}
+
+	if !setFlags["strict"] && projCfg.Lint.Strict != nil {
+		strict = *projCfg.Lint.Strict
+	}
+	if !setFlags["host"] && projCfg.Lint.Host != "" {
+		host = projCfg.Lint.Host
+	}
+
+	host = config.GetHost(host)
+	if _, err := hubclient.ValidateHubHostURL(host); err != nil {
+		return err
+	}
+	apiKey = config.GetAPIKey(apiKey)
+
+	parseOpts := buildParseOptions(projCfg, setFlags, noGitignore, ignorePatterns)
+
 	if !structured {
 		fmt.Printf("Linting OKF bundle at: %s...\n", absPath)
 	}
 
-	b, err := parser.ParseBundle(context.Background(), absPath)
+	b, err := parser.ParseBundleWithOptions(context.Background(), absPath, parseOpts)
 	if err != nil {
 		return fmt.Errorf("failed to parse bundle: %w", err)
 	}
@@ -248,7 +282,7 @@ func RunLint(args []string) error {
 				}
 			}
 			if !dryRun {
-				b, err = parser.ParseBundle(context.Background(), absPath)
+				b, err = parser.ParseBundleWithOptions(context.Background(), absPath, parseOpts)
 				if err != nil {
 					return fmt.Errorf("failed to re-parse migrated bundle: %w", err)
 				}
