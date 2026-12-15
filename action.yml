@@ -26,6 +26,14 @@ inputs:
     description: 'Working directory relative to repository root to execute the linter in.'
     required: false
     default: '.'
+  strict:
+    description: 'Treat validation warnings as errors.'
+    required: false
+    default: 'false'
+  format:
+    description: 'Output format for okf lint (text, json, or sarif).'
+    required: false
+    default: 'text'
 
 outputs:
   bundle-path:
@@ -65,31 +73,112 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         INPUT_PATH: ${{ inputs.path }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
         # INPUT_HOST: ${{ inputs.host }}
         # INPUT_API_KEY: ${{ inputs.api-key }}
       run: |
         set -e
-        ARGS=()
+        BASE_ARGS=()
         # if [ -n "$INPUT_HOST" ]; then
-        #   ARGS+=("--host=$INPUT_HOST")
+        #   BASE_ARGS+=("--host=$INPUT_HOST")
         # fi
         # if [ -n "$INPUT_API_KEY" ]; then
-        #   ARGS+=("--api-key=$INPUT_API_KEY")
+        #   BASE_ARGS+=("--api-key=$INPUT_API_KEY")
         # fi
+        if [ "$INPUT_STRICT" = "true" ]; then
+          BASE_ARGS+=("--strict")
+        fi
+
+        FORMAT="${INPUT_FORMAT:-text}"
+        ARGS=("${BASE_ARGS[@]}" "--format=$FORMAT")
 
         TARGET="$INPUT_PATH"
-        echo "Running: okf lint ${ARGS[*]} $TARGET"
-        
+        if [ "$FORMAT" = "text" ]; then
+          echo "Running: okf lint ${ARGS[*]} $TARGET"
+        fi
+
         # Ensure okf is in PATH or execute directly
         if command -v okf >/dev/null 2>&1; then
-          okf lint "${ARGS[@]}" "$TARGET"
+          OKF_BIN="okf"
         elif [ -x "$HOME/.local/bin/okf" ]; then
-          "$HOME/.local/bin/okf" lint "${ARGS[@]}" "$TARGET"
+          OKF_BIN="$HOME/.local/bin/okf"
         elif [ -x "/usr/local/bin/okf" ]; then
-          /usr/local/bin/okf lint "${ARGS[@]}" "$TARGET"
+          OKF_BIN="/usr/local/bin/okf"
         else
-          ./bin/okf lint "${ARGS[@]}" "$TARGET"
+          OKF_BIN="./bin/okf"
+        fi
+
+        JSON_FILE=$(mktemp)
+        trap 'rm -f "$JSON_FILE"' EXIT
+
+        LINT_EXIT=0
+        if [ "$FORMAT" = "json" ]; then
+          "$OKF_BIN" lint "${ARGS[@]}" "$TARGET" > "$JSON_FILE" || LINT_EXIT=$?
+          cat "$JSON_FILE"
+        else
+          "$OKF_BIN" lint "${ARGS[@]}" "$TARGET" || LINT_EXIT=$?
+          if [ "$FORMAT" = "text" ] || [ "$FORMAT" = "sarif" ]; then
+            "$OKF_BIN" lint "${BASE_ARGS[@]}" --format=json "$TARGET" > "$JSON_FILE" 2>/dev/null || true
+          fi
+        fi
+
+        if [ -s "$JSON_FILE" ]; then
+          if command -v jq >/dev/null 2>&1; then
+            jq -r --arg workdir "$INPUT_WORKING_DIRECTORY" --arg target "$TARGET" '
+              def norm: gsub("\\\\"; "/") | sub("^\\./"; "") | sub("/+$"; "");
+              def esc_prop: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A") | gsub(":"; "%3A") | gsub(","; "%2C");
+              def esc_data: tostring | gsub("%"; "%25") | gsub("\r"; "%0D") | gsub("\n"; "%0A");
+              def join_path($a; $b):
+                ($a | norm) as $na | ($b | norm) as $nb |
+                if $na == "" or $na == "." then $nb
+                elif $nb == "" or $nb == "." then $na
+                else "\($na)/\($nb)" end;
+              (.issues // [])[] |
+              (if .severity == "ERROR" then "error" else "warning" end) as $level |
+              (join_path($workdir; join_path($target; .path // ""))) as $file |
+              (if (.line // 0) > 0 then .line else 1 end) as $line |
+              (.rule_id // "okf-lint") as $rule |
+              "::\($level) file=\($file | esc_prop),line=\($line),title=\($rule | esc_prop)::\((.message // "") | esc_data)"
+            ' "$JSON_FILE" || true
+          elif command -v python3 >/dev/null 2>&1; then
+            python3 - "$JSON_FILE" "$INPUT_WORKING_DIRECTORY" "$TARGET" <<'PY' || true
+        import json, sys
+
+        json_path, workdir, target = sys.argv[1], sys.argv[2], sys.argv[3]
+        def norm(p):
+            p = (p or "").replace("\\", "/")
+            while p.startswith("./"):
+                p = p[2:]
+            return p.rstrip("/")
+
+        def join_parts(*parts):
+            cleaned = [norm(p) for p in parts if norm(p) not in ("", ".")]
+            return "/".join(cleaned)
+
+        def esc_prop(v):
+            return str(v).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+
+        def esc_data(v):
+            return str(v).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        for issue in data.get("issues") or []:
+            level = "error" if issue.get("severity") == "ERROR" else "warning"
+            file_path = join_parts(workdir, target, issue.get("path", ""))
+            line = issue.get("line") or 1
+            if line < 1:
+                line = 1
+            rule = issue.get("rule_id") or "okf-lint"
+            msg = issue.get("message") or ""
+            print(f"::{level} file={esc_prop(file_path)},line={line},title={esc_prop(rule)}::{esc_data(msg)}")
+        PY
+          fi
         fi
 
         EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
         printf 'bundle-path<<%s\n%s\n%s\n' "$EOF" "$TARGET" "$EOF" >> "$GITHUB_OUTPUT"
+        exit "$LINT_EXIT"
