@@ -329,7 +329,7 @@ func GenerateWithOptions(bundlePath, outputPath string, parseOpts parser.ParseOp
 	}
 	defer f.Close()
 
-	jsonLdStr, err := export.GetJSONLDString(b)
+	jsonLdStr, err := export.GetCompactMetadataJSONLD(b)
 	if err != nil {
 		return fmt.Errorf("failed to generate JSON-LD: %w", err)
 	}
