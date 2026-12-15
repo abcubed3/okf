@@ -97,6 +97,10 @@ func RunDoc(args []string) error {
 		return err
 	}
 
+	if *serve && (*port < 0 || *port > 65535) {
+		return fmt.Errorf("invalid port %d: must be between 0 and 65535", *port)
+	}
+
 	var projCfg *projectconfig.Config
 	if !setFlags["bundle"] && len(positional) == 0 {
 		projCfg, err = projectconfig.Load(".", *configPath)
@@ -203,6 +207,10 @@ func runDocServe(args []string) error {
 	targetBundle, err := resolveDocBundlePath(*bundleFlag, setFlags["bundle"], positional)
 	if err != nil {
 		return err
+	}
+
+	if *port < 0 || *port > 65535 {
+		return fmt.Errorf("invalid port %d: must be between 0 and 65535", *port)
 	}
 
 	var projCfg *projectconfig.Config

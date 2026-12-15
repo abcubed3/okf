@@ -62,6 +62,143 @@ func TestRunDoc_HelpAndFlagValidation(t *testing.T) {
 	}
 }
 
+func TestRunDoc_PositionalAndInterspersedFlags(t *testing.T) {
+	samplePath := filepath.Join("..", "..", "testdata", "bundles", "sample")
+	if _, err := os.Stat(samplePath); os.IsNotExist(err) {
+		t.Skipf("sample bundle %q not found", samplePath)
+	}
+
+	cases := []struct {
+		name string
+		args func(outDir string) []string
+	}{
+		{
+			name: "positional before output flag",
+			args: func(outDir string) []string {
+				return []string{samplePath, "--output", outDir}
+			},
+		},
+		{
+			name: "output flag before positional",
+			args: func(outDir string) []string {
+				return []string{"--output", outDir, samplePath}
+			},
+		},
+		{
+			name: "double dash before single positional",
+			args: func(outDir string) []string {
+				return []string{"--output", outDir, "--", samplePath}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outDir := t.TempDir()
+			if err := cli.RunDoc(tc.args(outDir)); err != nil {
+				t.Fatalf("RunDoc(%v) failed: %v", tc.args(outDir), err)
+			}
+
+			if _, err := os.Stat(filepath.Join(outDir, "viz.html")); err != nil {
+				t.Fatalf("expected viz.html to exist in %s: %v", outDir, err)
+			}
+			if _, err := os.Stat(filepath.Join(outDir, "concepts", "tables", "users.json")); err != nil {
+				t.Fatalf("expected concepts/tables/users.json to exist in %s: %v", outDir, err)
+			}
+		})
+	}
+}
+
+func TestRunDoc_PositionalValidationErrorsAndHelp(t *testing.T) {
+	t.Run("help after positional", func(t *testing.T) {
+		if err := cli.RunDoc([]string{"./some-bundle", "--help"}); err != nil {
+			t.Errorf("RunDoc(positional --help) returned unexpected error: %v", err)
+		}
+		if err := cli.RunDoc([]string{"serve", "./some-bundle", "--help"}); err != nil {
+			t.Errorf("RunDoc(serve positional --help) returned unexpected error: %v", err)
+		}
+	})
+
+	errCases := []struct {
+		name       string
+		args       []string
+		wantSubstr string
+	}{
+		{
+			name:       "doc bundle flag and positional conflict",
+			args:       []string{"--bundle", "./a", "./b"},
+			wantSubstr: "cannot specify both --bundle and a positional bundle path",
+		},
+		{
+			name:       "doc positional and trailing bundle flag conflict",
+			args:       []string{"./a", "--bundle", "./b"},
+			wantSubstr: "cannot specify both --bundle and a positional bundle path",
+		},
+		{
+			name:       "doc extra positional arguments",
+			args:       []string{"./a", "./b"},
+			wantSubstr: "expected at most one bundle path",
+		},
+		{
+			name:       "doc double dash extra positional arguments",
+			args:       []string{"--", "./a", "./b"},
+			wantSubstr: "expected at most one bundle path",
+		},
+		{
+			name:       "doc double dash treats trailing flags as positional",
+			args:       []string{"--", "--output", "./out"},
+			wantSubstr: "expected at most one bundle path",
+		},
+		{
+			name:       "doc serve bundle flag and positional conflict",
+			args:       []string{"serve", "--bundle", "./a", "./b"},
+			wantSubstr: "cannot specify both --bundle and a positional bundle path",
+		},
+		{
+			name:       "doc serve extra positional arguments",
+			args:       []string{"serve", "./a", "./b"},
+			wantSubstr: "expected at most one bundle path",
+		},
+		{
+			name:       "doc serve double dash extra positional arguments",
+			args:       []string{"serve", "--", "./a", "./b"},
+			wantSubstr: "expected at most one bundle path",
+		},
+		{
+			name:       "doc serve positional with trailing invalid port",
+			args:       []string{"serve", "./a", "--port", "99999"},
+			wantSubstr: "invalid port 99999",
+		},
+		{
+			name:       "doc serve positional with trailing unknown flag",
+			args:       []string{"serve", "./a", "--unknown-flag"},
+			wantSubstr: "flag provided but not defined",
+		},
+		{
+			name:       "doc positional with trailing serve and invalid port",
+			args:       []string{"./a", "--serve", "--port", "-1"},
+			wantSubstr: "invalid port -1",
+		},
+		{
+			name:       "doc serve positional non-existent bundle resolves positional path",
+			args:       []string{"serve", "/nonexistent/okf/bundle/path", "--no-open", "--no-watch"},
+			wantSubstr: "failed to resolve bundle path",
+		},
+	}
+
+	for _, tc := range errCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := cli.RunDoc(tc.args)
+			if err == nil {
+				t.Fatalf("RunDoc(%v) expected error containing %q, got nil", tc.args, tc.wantSubstr)
+			}
+			if !strings.Contains(err.Error(), tc.wantSubstr) {
+				t.Errorf("RunDoc(%v) error = %q, want substring %q", tc.args, err.Error(), tc.wantSubstr)
+			}
+		})
+	}
+}
+
 func TestDocServe_CLIEndToEndAndSIGINT(t *testing.T) {
 	samplePath := filepath.Join("..", "..", "testdata", "bundles", "sample")
 	if _, err := os.Stat(samplePath); os.IsNotExist(err) {
