@@ -1,5 +1,66 @@
 # Authentication Guide
 
+## OKF Hub CLI Authentication
+
+To publish, push, pull private bundles, or connect to hosted MCP servers on the OKF Hub, authenticate the `okf` CLI using `okf auth`.
+
+### Login
+
+Run interactive browser-based login:
+
+```bash
+okf auth login
+```
+
+This starts a temporary local callback server on a free loopback port (`127.0.0.1`) and prints a `<host>/cli-auth` URL to open in your browser. Once authorized, your API key is saved to `~/.okf/config.json` with `0600` permissions.
+
+To target a self-hosted or non-default OKF Hub instance, pass `--host` (this also persists `hub_host` to `~/.okf/config.json`):
+
+```bash
+okf auth login --host https://hub.example.com
+```
+
+For headless environments or CI/CD, pass an API key directly with `--token` to bypass the browser flow:
+
+```bash
+okf auth login --token <api-key> --host https://hub.example.com
+```
+
+### Status
+
+Inspect your current authentication state, credential source, and resolved Hub host without printing any secret tokens:
+
+```bash
+okf auth status
+```
+
+### Logout
+
+Clear the locally saved API key from `~/.okf/config.json` (your configured `hub_host` is preserved):
+
+```bash
+okf auth logout
+```
+
+If `OKF_HUB_API_KEY` is set in your shell environment, `okf auth logout` will notify you that the environment variable remains active until unset.
+
+### Configuration Precedence
+
+**Hub Host Resolution** (highest to lowest priority):
+1. `--host` CLI flag
+2. `OKF_HUB_HOST` environment variable
+3. `hub_host` in `~/.okf/config.json`
+4. Default (`https://okfgo.dev`)
+
+**API Key Resolution** (highest to lowest priority):
+1. `--api-key` CLI flag (on Hub commands such as `publish`, `push`, `pull`, `mcp --remote`)
+2. `OKF_HUB_API_KEY` environment variable
+3. `api_key` in `~/.okf/config.json`
+
+---
+
+## Google Cloud Harvesters (ADC)
+
 When harvesting metadata from Google Cloud services such as BigQuery and Cloud Spanner, the `okf` CLI natively relies on **Google Application Default Credentials (ADC)**. 
 
 The tool **does not** accept explicit passwords, API keys, or JSON service account file paths via command-line flags for these services. Instead, it securely delegates authentication to the Google Cloud SDK layer.

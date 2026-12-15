@@ -110,7 +110,7 @@ func validateFrontmatterPathWithRoots(c *bundle.Concept, b *bundle.Bundle, field
 	resolved, escaped := links.ResolveBundlePath(rawBundlePath, c.Path, target, okfVer)
 	// Reject paths that traverse above the bundle root or specify a volume.
 	if escaped {
-		return []Issue{frontmatterPathIssue(c, fmt.Sprintf("frontmatter path field '%s' references a path outside the bundle: %q", field, value))}
+		return []Issue{frontmatterPathIssue(c, RuleFrontmatterPathOutsideBundle, fmt.Sprintf("frontmatter path field '%s' references a path outside the bundle: %q", field, value))}
 	}
 
 	if b != nil && strings.EqualFold(path.Ext(resolved), ".md") {
@@ -124,7 +124,7 @@ func validateFrontmatterPathWithRoots(c *bundle.Concept, b *bundle.Bundle, field
 	var realErr error
 	if roots.hasPath {
 		if roots.absErr != nil {
-			return []Issue{frontmatterPathIssue(c, fmt.Sprintf("could not resolve frontmatter path field '%s' (%q): %v", field, value, roots.absErr))}
+			return []Issue{frontmatterPathIssue(c, RuleFrontmatterPathResolveError, fmt.Sprintf("could not resolve frontmatter path field '%s' (%q): %v", field, value, roots.absErr))}
 		}
 		bundleRoot = roots.absRoot
 		realRoot = roots.realRoot
@@ -133,7 +133,7 @@ func validateFrontmatterPathWithRoots(c *bundle.Concept, b *bundle.Bundle, field
 		var err error
 		bundleRoot, err = filepath.Abs(rawBundlePath)
 		if err != nil {
-			return []Issue{frontmatterPathIssue(c, fmt.Sprintf("could not resolve frontmatter path field '%s' (%q): %v", field, value, err))}
+			return []Issue{frontmatterPathIssue(c, RuleFrontmatterPathResolveError, fmt.Sprintf("could not resolve frontmatter path field '%s' (%q): %v", field, value, err))}
 		}
 		realRoot, realErr = filepath.EvalSymlinks(bundleRoot)
 	}
@@ -142,7 +142,7 @@ func validateFrontmatterPathWithRoots(c *bundle.Concept, b *bundle.Bundle, field
 	// Check containment after joining to ensure the target remains a bundle subpath.
 	relativePath, err := filepath.Rel(bundleRoot, targetPath)
 	if err != nil || relativePath == ".." || strings.HasPrefix(relativePath, ".."+string(os.PathSeparator)) {
-		return []Issue{frontmatterPathIssue(c, fmt.Sprintf("frontmatter path field '%s' references a path outside the bundle: %q", field, value))}
+		return []Issue{frontmatterPathIssue(c, RuleFrontmatterPathOutsideBundle, fmt.Sprintf("frontmatter path field '%s' references a path outside the bundle: %q", field, value))}
 	}
 
 	info, err := os.Stat(targetPath)
@@ -153,23 +153,23 @@ func validateFrontmatterPathWithRoots(c *bundle.Concept, b *bundle.Bundle, field
 		if !pathRequired && !isExplicitPath(target) {
 			return nil
 		}
-		return []Issue{frontmatterPathIssue(c, fmt.Sprintf("broken frontmatter path: field '%s' references %q, which could not be resolved: %v", field, value, err))}
+		return []Issue{frontmatterPathIssue(c, RuleBrokenFrontmatterPath, fmt.Sprintf("broken frontmatter path: field '%s' references %q, which could not be resolved: %v", field, value, err))}
 	}
 	if info.IsDir() {
-		return []Issue{frontmatterPathIssue(c, fmt.Sprintf("frontmatter path field '%s' references a directory, not a file: %q", field, value))}
+		return []Issue{frontmatterPathIssue(c, RuleFrontmatterPathIsDirectory, fmt.Sprintf("frontmatter path field '%s' references a directory, not a file: %q", field, value))}
 	}
 
 	if realErr != nil {
-		return []Issue{frontmatterPathIssue(c, fmt.Sprintf("could not resolve bundle root for frontmatter path field '%s': %v", field, realErr))}
+		return []Issue{frontmatterPathIssue(c, RuleFrontmatterPathResolveError, fmt.Sprintf("could not resolve bundle root for frontmatter path field '%s': %v", field, realErr))}
 	}
 	realTarget, err := filepath.EvalSymlinks(targetPath)
 	if err != nil {
-		return []Issue{frontmatterPathIssue(c, fmt.Sprintf("could not resolve frontmatter path field '%s' (%q): %v", field, value, err))}
+		return []Issue{frontmatterPathIssue(c, RuleFrontmatterPathResolveError, fmt.Sprintf("could not resolve frontmatter path field '%s' (%q): %v", field, value, err))}
 	}
 	// A symlink can escape the bundle even when its lexical path is inside it.
 	realRelativePath, err := filepath.Rel(realRoot, realTarget)
 	if err != nil || realRelativePath == ".." || strings.HasPrefix(realRelativePath, ".."+string(os.PathSeparator)) {
-		return []Issue{frontmatterPathIssue(c, fmt.Sprintf("frontmatter path field '%s' references a path outside the bundle: %q", field, value))}
+		return []Issue{frontmatterPathIssue(c, RuleFrontmatterPathOutsideBundle, fmt.Sprintf("frontmatter path field '%s' references a path outside the bundle: %q", field, value))}
 	}
 	return nil
 }
@@ -196,10 +196,12 @@ func looksLikeBundlePath(value string) bool {
 		path.Ext(value) != ""
 }
 
-func frontmatterPathIssue(c *bundle.Concept, message string) Issue {
+func frontmatterPathIssue(c *bundle.Concept, ruleID, message string) Issue {
 	return Issue{
 		ConceptID: c.ID,
 		Path:      c.Path,
+		Line:      1,
+		RuleID:    ruleID,
 		Severity:  SeverityWarning,
 		Message:   message,
 	}

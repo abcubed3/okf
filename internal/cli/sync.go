@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/abcubed3/okf/pkg/parser"
+	"github.com/abcubed3/okf/pkg/projectconfig"
 	okfsync "github.com/abcubed3/okf/pkg/sync"
 )
 
@@ -21,7 +22,30 @@ func RunSync(args []string) error {
 		return err
 	}
 
-	localPath, cleanup, err := parser.ResolvePath(*bundlePath)
+	setFlags := flagSetMap(fs)
+	targetBundle := *bundlePath
+	effectiveConfig := *configPath
+	var projCfg *projectconfig.Config
+	var err error
+
+	if !setFlags["bundle"] {
+		if setFlags["config"] {
+			projCfg, err = projectconfig.LoadIfExists(*configPath)
+		} else {
+			projCfg, err = projectconfig.Load(".", "")
+		}
+		if err != nil {
+			return err
+		}
+		if projCfg.Bundle != "" {
+			targetBundle = projCfg.ResolvePath(projCfg.Bundle)
+		}
+		if !setFlags["config"] && projCfg.Path != "" {
+			effectiveConfig = projCfg.Path
+		}
+	}
+
+	localPath, cleanup, err := parser.ResolvePath(targetBundle)
 	if err != nil {
 		return fmt.Errorf("failed to resolve bundle path: %w", err)
 	}
@@ -32,13 +56,30 @@ func RunSync(args []string) error {
 		return fmt.Errorf("failed to resolve absolute path for bundle: %w", err)
 	}
 
-	fmt.Printf("Starting OKF Sync Engine for bundle at %s (Config: %s)\n", absBundlePath, *configPath)
+	if projCfg == nil {
+		if setFlags["config"] {
+			projCfg, err = projectconfig.LoadIfExists(*configPath)
+		} else {
+			projCfg, err = projectconfig.Load(absBundlePath, "")
+		}
+		if err != nil {
+			return err
+		}
+		if !setFlags["config"] && projCfg.Path != "" {
+			effectiveConfig = projCfg.Path
+		}
+	}
+
+	parseOpts := projCfg.ParseOptions()
+
+	fmt.Printf("Starting OKF Sync Engine for bundle at %s (Config: %s)\n", absBundlePath, effectiveConfig)
 	if err := okfsync.RunWithOptions(okfsync.SyncOptions{
-		BundlePath: absBundlePath,
-		ConfigPath: *configPath,
-		Daemon:     *daemon,
-		Interval:   *interval,
-		DryRun:     *dryRun,
+		BundlePath:   absBundlePath,
+		ConfigPath:   effectiveConfig,
+		Daemon:       *daemon,
+		Interval:     *interval,
+		DryRun:       *dryRun,
+		ParseOptions: &parseOpts,
 	}); err != nil {
 		return fmt.Errorf("sync engine failed: %w", err)
 	}

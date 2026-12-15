@@ -2,6 +2,7 @@
 package validator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -54,13 +55,118 @@ const (
 // Issue represents a validation finding.
 type Issue struct {
 	// ConceptID is the identifier of the concept where the issue was found.
-	ConceptID string
+	ConceptID string `json:"concept_id"`
 	// Path is the file path to the concept document.
-	Path string
+	Path string `json:"path"`
+	// Line is the 1-based line number where the issue was found (1 for frontmatter/file-level findings).
+	Line int `json:"line"`
+	// RuleID is a stable kebab-case identifier for the validation rule that produced this finding.
+	RuleID string `json:"rule_id"`
 	// Severity designates the issue as an Error or a Warning.
-	Severity IssueSeverity
+	Severity IssueSeverity `json:"severity"`
 	// Message is the detailed description of the validation issue.
-	Message string
+	Message string `json:"message"`
+}
+
+// Stable kebab-case rule identifiers for validation checks.
+const (
+	RuleParseError                       = "parse-error"
+	RuleIndexRootTypeForbidden           = "index-root-type-forbidden"
+	RuleInvalidOKFVersion                = "invalid-okf-version"
+	RuleIndexNestedFrontmatterForbidden  = "index-nested-frontmatter-forbidden"
+	RuleLogFrontmatterForbidden          = "log-frontmatter-forbidden"
+	RuleLogDateHeadingFormat             = "log-date-heading-format"
+	RuleLogDateHeadingInvalid            = "log-date-heading-invalid"
+	RuleLogDateHeadingOrder              = "log-date-heading-order"
+	RuleMissingType                      = "missing-type"
+	RuleMissingTitle                     = "missing-title"
+	RuleMissingDescription               = "missing-description"
+	RuleTimestampMissingTimeOffset       = "timestamp-missing-time-offset"
+	RuleInvalidTimestampFormat           = "invalid-timestamp-format"
+	RuleConceptDeprecated                = "concept-deprecated"
+	RuleInvalidLifecycleStatus           = "invalid-lifecycle-status"
+	RuleSupersededByWithoutDeprecated    = "superseded-by-without-deprecated"
+	RuleSupersededBySelfReference        = "superseded-by-self-reference"
+	RuleSupersededByCycle                = "superseded-by-cycle"
+	RuleConceptStale                     = "concept-stale"
+	RuleSourceMissingResource            = "source-missing-resource"
+	RuleDuplicateSourceID                = "duplicate-source-id"
+	RuleUnmatchedFootnoteSource          = "unmatched-footnote-source"
+	RuleGeneratedMissingBy               = "generated-missing-by"
+	RuleGeneratedMissingAt               = "generated-missing-at"
+	RuleVerifiedMissingBy                = "verified-missing-by"
+	RuleVerifiedMissingAt                = "verified-missing-at"
+	RuleOutdatedVerification             = "outdated-verification"
+	RuleAttestationMissingBlock          = "attestation-missing-block"
+	RuleParameterMissingName             = "parameter-missing-name"
+	RuleParameterMissingType             = "parameter-missing-type"
+	RuleAttestedComputationMissingRun    = "attested-computation-missing-runtime"
+	RuleAttestedComputationMissingCode   = "attested-computation-missing-code"
+	RuleAttestedComputationAmbiguousCode = "attested-computation-ambiguous-code"
+	RuleLinkOutsideBundle                = "link-outside-bundle"
+	RuleBrokenLink                       = "broken-link"
+	RuleMalformedHubURI                  = "malformed-hub-uri"
+	RuleRemoteLinkUnreachable            = "remote-link-unreachable"
+	RuleBrokenRemoteLink                 = "broken-remote-link"
+	RuleRemoteBundleEmpty                = "remote-bundle-empty"
+	RuleCitationLinkOutsideBundle        = "citation-link-outside-bundle"
+	RuleBrokenCitationLink               = "broken-citation-link"
+	RuleFrontmatterPathOutsideBundle     = "frontmatter-path-outside-bundle"
+	RuleFrontmatterPathResolveError      = "frontmatter-path-resolve-error"
+	RuleBrokenFrontmatterPath            = "broken-frontmatter-path"
+	RuleFrontmatterPathIsDirectory       = "frontmatter-path-is-directory"
+)
+
+func bodyStartLine(c *bundle.Concept) int {
+	if c != nil && c.BodyStartLine > 0 {
+		return c.BodyStartLine
+	}
+	return 1
+}
+
+func lineNumberAtOffset(src []byte, offset, startLine int) int {
+	if startLine <= 0 {
+		startLine = 1
+	}
+	if offset <= 0 {
+		return startLine
+	}
+	if offset > len(src) {
+		offset = len(src)
+	}
+	return startLine + bytes.Count(src[:offset], []byte{'\n'})
+}
+
+func nodeLineNumber(n ast.Node, src []byte, startLine int) int {
+	if startLine <= 0 {
+		startLine = 1
+	}
+	if n == nil {
+		return startLine
+	}
+	if n.Type() == ast.TypeBlock && n.Lines().Len() > 0 {
+		return lineNumberAtOffset(src, n.Lines().At(0).Start, startLine)
+	}
+	foundOffset := -1
+	_ = ast.Walk(n, func(child ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		if t, ok := child.(*ast.Text); ok {
+			foundOffset = t.Segment.Start
+			return ast.WalkStop, nil
+		}
+		return ast.WalkContinue, nil
+	})
+	if foundOffset >= 0 {
+		return lineNumberAtOffset(src, foundOffset, startLine)
+	}
+	for p := n.Parent(); p != nil; p = p.Parent() {
+		if p.Type() == ast.TypeBlock && p.Lines().Len() > 0 {
+			return lineNumberAtOffset(src, p.Lines().At(0).Start, startLine)
+		}
+	}
+	return startLine
 }
 
 // Options configure the validator.
@@ -127,6 +233,12 @@ func ValidateBundle(b *bundle.Bundle, opts Options) []Issue {
 		if issues[i].Path != issues[j].Path {
 			return issues[i].Path < issues[j].Path
 		}
+		if issues[i].Line != issues[j].Line {
+			return issues[i].Line < issues[j].Line
+		}
+		if issues[i].RuleID != issues[j].RuleID {
+			return issues[i].RuleID < issues[j].RuleID
+		}
 		return issues[i].Message < issues[j].Message
 	})
 
@@ -150,6 +262,8 @@ func validateIndexFileWithRoots(relSlash string, idx *bundle.Concept, b *bundle.
 		return []Issue{{
 			ConceptID: idx.ID,
 			Path:      idx.Path,
+			Line:      1,
+			RuleID:    RuleParseError,
 			Severity:  SeverityError,
 			Message:   idx.ParseError,
 		}}
@@ -169,6 +283,8 @@ func validateIndexFileWithRoots(relSlash string, idx *bundle.Concept, b *bundle.
 			issues = append(issues, Issue{
 				ConceptID: idx.ID,
 				Path:      idx.Path,
+				Line:      1,
+				RuleID:    RuleIndexRootTypeForbidden,
 				Severity:  sev,
 				Message:   "bundle-root index.md is a reserved index file and must not declare a 'type' field",
 			})
@@ -177,6 +293,8 @@ func validateIndexFileWithRoots(relSlash string, idx *bundle.Concept, b *bundle.
 			issues = append(issues, Issue{
 				ConceptID: idx.ID,
 				Path:      idx.Path,
+				Line:      1,
+				RuleID:    RuleInvalidOKFVersion,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("invalid 'okf_version' format %q (expected '<major>.<minor>', e.g. \"0.3\")", ver),
 			})
@@ -185,6 +303,8 @@ func validateIndexFileWithRoots(relSlash string, idx *bundle.Concept, b *bundle.
 		issues = append(issues, Issue{
 			ConceptID: idx.ID,
 			Path:      idx.Path,
+			Line:      1,
+			RuleID:    RuleIndexNestedFrontmatterForbidden,
 			Severity:  SeverityError,
 			Message:   "nested index.md must not contain YAML frontmatter",
 		})
@@ -212,6 +332,8 @@ func validateLogFileWithRoots(_ string, lg *bundle.Concept, b *bundle.Bundle, op
 		return []Issue{{
 			ConceptID: lg.ID,
 			Path:      lg.Path,
+			Line:      1,
+			RuleID:    RuleParseError,
 			Severity:  SeverityError,
 			Message:   lg.ParseError,
 		}}
@@ -221,14 +343,17 @@ func validateLogFileWithRoots(_ string, lg *bundle.Concept, b *bundle.Bundle, op
 		issues = append(issues, Issue{
 			ConceptID: lg.ID,
 			Path:      lg.Path,
+			Line:      1,
+			RuleID:    RuleLogFrontmatterForbidden,
 			Severity:  SeverityError,
 			Message:   "log.md must not contain YAML frontmatter",
 		})
 	}
 
-	var targets []string
+	var targets []bodyLink
 	if lg.Body != "" {
 		srcBytes := []byte(lg.Body)
+		startLine := bodyStartLine(lg)
 		doc := markdownForBody(lg.Body).Parser().Parse(text.NewReader(srcBytes))
 		var prevDate time.Time
 		prevHeading := ""
@@ -239,18 +364,24 @@ func validateLogFileWithRoots(_ string, lg *bundle.Concept, b *bundle.Bundle, op
 				return ast.WalkContinue, nil
 			}
 			if link, ok := n.(*ast.Link); ok {
-				targets = append(targets, string(link.Destination))
+				targets = append(targets, bodyLink{
+					target: string(link.Destination),
+					line:   nodeLineNumber(link, srcBytes, startLine),
+				})
 				return ast.WalkContinue, nil
 			}
 			h, ok := n.(*ast.Heading)
 			if !ok || h.Level != 2 {
 				return ast.WalkContinue, nil
 			}
+			headingLine := nodeLineNumber(h, srcBytes, startLine)
 			heading := strings.TrimSpace(extractPlainHeadingText(h, srcBytes))
 			if !isoDateRegex.MatchString(heading) {
 				issues = append(issues, Issue{
 					ConceptID: lg.ID,
 					Path:      lg.Path,
+					Line:      headingLine,
+					RuleID:    RuleLogDateHeadingFormat,
 					Severity:  SeverityWarning,
 					Message:   fmt.Sprintf("log.md date heading '## %s' should use ISO 8601 YYYY-MM-DD format", heading),
 				})
@@ -261,6 +392,8 @@ func validateLogFileWithRoots(_ string, lg *bundle.Concept, b *bundle.Bundle, op
 				issues = append(issues, Issue{
 					ConceptID: lg.ID,
 					Path:      lg.Path,
+					Line:      headingLine,
+					RuleID:    RuleLogDateHeadingInvalid,
 					Severity:  SeverityWarning,
 					Message:   fmt.Sprintf("log.md date heading '## %s' is not a valid calendar date", heading),
 				})
@@ -270,6 +403,8 @@ func validateLogFileWithRoots(_ string, lg *bundle.Concept, b *bundle.Bundle, op
 				issues = append(issues, Issue{
 					ConceptID: lg.ID,
 					Path:      lg.Path,
+					Line:      headingLine,
+					RuleID:    RuleLogDateHeadingOrder,
 					Severity:  SeverityWarning,
 					Message:   fmt.Sprintf("log.md date heading '## %s' should be in reverse chronological order (appears after '## %s')", heading, prevHeading),
 				})
@@ -310,6 +445,8 @@ func validateConceptWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Options,
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      1,
+			RuleID:    RuleParseError,
 			Severity:  SeverityError,
 			Message:   c.ParseError,
 		})
@@ -321,6 +458,8 @@ func validateConceptWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Options,
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      1,
+			RuleID:    RuleMissingType,
 			Severity:  SeverityError,
 			Message:   "missing or empty 'type' field in frontmatter",
 		})
@@ -331,6 +470,8 @@ func validateConceptWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Options,
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      1,
+			RuleID:    RuleMissingTitle,
 			Severity:  SeverityWarning,
 			Message:   "missing recommended 'title' field",
 		})
@@ -339,6 +480,8 @@ func validateConceptWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Options,
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      1,
+			RuleID:    RuleMissingDescription,
 			Severity:  SeverityWarning,
 			Message:   "missing recommended 'description' field",
 		})
@@ -374,6 +517,8 @@ func validateTimestampFormat(c *bundle.Concept, fieldName, rawVal string) (time.
 		return t, true, []Issue{{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      1,
+			RuleID:    RuleTimestampMissingTimeOffset,
 			Severity:  SeverityWarning,
 			Message:   fmt.Sprintf("field '%s' value '%s' is missing time and UTC offset (expected RFC3339 datetime, e.g. 2026-06-30T14:00:00Z)", fieldName, trimmed),
 		}}
@@ -381,6 +526,8 @@ func validateTimestampFormat(c *bundle.Concept, fieldName, rawVal string) (time.
 	return time.Time{}, false, []Issue{{
 		ConceptID: c.ID,
 		Path:      c.Path,
+		Line:      1,
+		RuleID:    RuleInvalidTimestampFormat,
 		Severity:  SeverityWarning,
 		Message:   fmt.Sprintf("invalid '%s' date format '%s' (expected RFC3339 datetime with UTC offset)", fieldName, trimmed),
 	}}
@@ -405,6 +552,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleConceptDeprecated,
 				Severity:  SeverityWarning,
 				Message:   msg,
 			})
@@ -412,6 +561,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleInvalidLifecycleStatus,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("unrecognized lifecycle status '%s' (expected %s, %s, or %s)", c.Frontmatter.Status, bundle.ConceptLifecycleDraft, bundle.ConceptLifecycleStable, bundle.ConceptLifecycleDeprecated),
 			})
@@ -422,6 +573,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleSupersededByWithoutDeprecated,
 				Severity:  SeverityWarning,
 				Message:   "'superseded_by' is set on a non-deprecated concept (expected status: 'deprecated')",
 			})
@@ -443,6 +596,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 					issues = append(issues, Issue{
 						ConceptID: c.ID,
 						Path:      c.Path,
+						Line:      1,
+						RuleID:    RuleSupersededBySelfReference,
 						Severity:  SeverityWarning,
 						Message:   "'superseded_by' cannot reference the concept itself",
 					})
@@ -454,6 +609,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 							issues = append(issues, Issue{
 								ConceptID: c.ID,
 								Path:      c.Path,
+								Line:      1,
+								RuleID:    RuleSupersededByCycle,
 								Severity:  SeverityWarning,
 								Message:   fmt.Sprintf("'superseded_by' chain forms a cycle involving '%s'", nextID),
 							})
@@ -487,6 +644,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleConceptStale,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("concept is stale (stale_after date '%s' has passed)", strings.TrimSpace(c.Frontmatter.StaleAfter)),
 			})
@@ -500,6 +659,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleSourceMissingResource,
 				Severity:  SeverityError,
 				Message:   fmt.Sprintf("sources[%d] is missing required 'resource' field", i),
 			})
@@ -509,6 +670,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 				issues = append(issues, Issue{
 					ConceptID: c.ID,
 					Path:      c.Path,
+					Line:      1,
+					RuleID:    RuleDuplicateSourceID,
 					Severity:  SeverityWarning,
 					Message:   fmt.Sprintf("duplicate 'sources[].id' value %q", id),
 				})
@@ -532,13 +695,15 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 		issues = append(issues, fromIssues...)
 		issues = append(issues, toIssues...)
 	}
-	for _, label := range extractFootnoteLabels(c.Body) {
-		if !sourceIDs[label] {
+	for _, ref := range extractFootnoteRefs(c.Body, bodyStartLine(c)) {
+		if !sourceIDs[ref.label] {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      ref.line,
+				RuleID:    RuleUnmatchedFootnoteSource,
 				Severity:  SeverityWarning,
-				Message:   fmt.Sprintf("footnote '[^%s]' does not match any 'sources[].id' entry", label),
+				Message:   fmt.Sprintf("footnote '[^%s]' does not match any 'sources[].id' entry", ref.label),
 			})
 		}
 	}
@@ -549,6 +714,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleGeneratedMissingBy,
 				Severity:  SeverityWarning,
 				Message:   "generated frontmatter block is missing 'by' actor identifier",
 			})
@@ -557,6 +724,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleGeneratedMissingAt,
 				Severity:  SeverityWarning,
 				Message:   "generated frontmatter block is missing 'at' timestamp",
 			})
@@ -572,6 +741,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleVerifiedMissingBy,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("verified[%d] record is missing 'by' actor identifier", i),
 			})
@@ -580,6 +751,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleVerifiedMissingAt,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("verified[%d] record is missing 'at' timestamp", i),
 			})
@@ -592,6 +765,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      1,
+			RuleID:    RuleOutdatedVerification,
 			Severity:  SeverityWarning,
 			Message:   fmt.Sprintf("concept has verification record(s) older than 'generated.at' (%s); active trust tier is '%s' until re-verified", strings.TrimSpace(c.Frontmatter.Generated.At), c.TrustTier()),
 		})
@@ -608,6 +783,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleAttestationMissingBlock,
 				Severity:  SeverityError,
 				Message:   "attestation concept requires an 'attestation' frontmatter block with 'query' or 'executor'",
 			})
@@ -618,6 +795,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 				issues = append(issues, Issue{
 					ConceptID: c.ID,
 					Path:      c.Path,
+					Line:      1,
+					RuleID:    RuleParameterMissingName,
 					Severity:  SeverityError,
 					Message:   fmt.Sprintf("parameters[%d] is missing required 'name' field", i),
 				})
@@ -626,6 +805,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 				issues = append(issues, Issue{
 					ConceptID: c.ID,
 					Path:      c.Path,
+					Line:      1,
+					RuleID:    RuleParameterMissingType,
 					Severity:  SeverityError,
 					Message:   fmt.Sprintf("parameters[%d] is missing required 'type' field", i),
 				})
@@ -636,6 +817,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      1,
+				RuleID:    RuleAttestedComputationMissingRun,
 				Severity:  SeverityError,
 				Message:   "attested computation concept requires a 'runtime' frontmatter field",
 			})
@@ -646,6 +829,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 				issues = append(issues, Issue{
 					ConceptID: c.ID,
 					Path:      c.Path,
+					Line:      1,
+					RuleID:    RuleAttestedComputationMissingCode,
 					Severity:  SeverityWarning,
 					Message:   "attested computation has neither an inline '# Computation' code block nor a 'computation' file path",
 				})
@@ -653,6 +838,8 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 				issues = append(issues, Issue{
 					ConceptID: c.ID,
 					Path:      c.Path,
+					Line:      1,
+					RuleID:    RuleAttestedComputationAmbiguousCode,
 					Severity:  SeverityWarning,
 					Message:   "attested computation specifies both an inline '# Computation' code block and a 'computation' file path; prefer one",
 				})
@@ -663,15 +850,26 @@ func validateTrustSignals(c *bundle.Concept, b *bundle.Bundle) []Issue {
 	return issues
 }
 
-func extractFootnoteLabels(body string) []string {
+type footnoteRef struct {
+	label string
+	line  int
+}
+
+func extractFootnoteRefs(body string, startLine int) []footnoteRef {
 	if body == "" {
 		return nil
 	}
+	if startLine <= 0 {
+		startLine = 1
+	}
 	seen := make(map[string]bool)
-	var labels []string
+	var refs []footnoteRef
 
 	var codeBlocks mdscan.CodeBlockTracker
+	lineIdx := 0
 	for line := range strings.SplitSeq(body, "\n") {
+		currentLine := startLine + lineIdx
+		lineIdx++
 		if codeBlocks.IsCodeLine(line) {
 			continue
 		}
@@ -684,27 +882,38 @@ func extractFootnoteLabels(body string) []string {
 		for _, m := range footnoteRefRe.FindAllStringSubmatch(cleanLine, -1) {
 			if len(m) == 2 && !seen[m[1]] {
 				seen[m[1]] = true
-				labels = append(labels, m[1])
+				refs = append(refs, footnoteRef{label: m[1], line: currentLine})
 			}
 		}
 	}
-	return labels
+	return refs
+}
+
+type bodyLink struct {
+	target string
+	line   int
 }
 
 // validateLinksWithRoots scans the concept body for broken internal markdown links using a robust Markdown AST parser.
 func validateLinksWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Options, rcache remoteCache, roots bundleRoots) []Issue {
 	// Extract links from AST, ignoring code blocks
-	targets := extractLinksFromAST(c.Body)
+	targets := extractBodyLinksFromAST(c.Body, bodyStartLine(c))
 	return validateLinkTargetsWithRoots(c, targets, b, opts, rcache, roots)
 }
 
-func validateLinkTargetsWithRoots(c *bundle.Concept, targets []string, b *bundle.Bundle, opts Options, rcache remoteCache, roots bundleRoots) []Issue {
+func validateLinkTargetsWithRoots(c *bundle.Concept, targets []bodyLink, b *bundle.Bundle, opts Options, rcache remoteCache, roots bundleRoots) []Issue {
 	if len(targets) == 0 {
 		return nil
 	}
 	var issues []Issue
 
-	for _, target := range targets {
+	for _, bl := range targets {
+		target := bl.target
+		line := bl.line
+		if line <= 0 {
+			line = 1
+		}
+
 		// Ignore external links
 		if links.IsExternal(target) {
 			continue
@@ -727,7 +936,7 @@ func validateLinkTargetsWithRoots(c *bundle.Concept, targets []string, b *bundle
 
 		// Handle remote hub:// links
 		if strings.HasPrefix(target, "hub://") {
-			issues = append(issues, validateHubTarget(c, target, opts, rcache)...)
+			issues = append(issues, validateHubTarget(c, target, line, opts, rcache)...)
 			continue
 		}
 
@@ -745,6 +954,8 @@ func validateLinkTargetsWithRoots(c *bundle.Concept, targets []string, b *bundle
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      line,
+				RuleID:    RuleLinkOutsideBundle,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("link '%s' references a path outside the bundle", target),
 			})
@@ -759,6 +970,8 @@ func validateLinkTargetsWithRoots(c *bundle.Concept, targets []string, b *bundle
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      line,
+				RuleID:    RuleBrokenLink,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("broken link: target concept '%s' (resolved from '%s') does not exist", targetConceptID, target),
 			})
@@ -771,17 +984,33 @@ func validateLinkTargetsWithRoots(c *bundle.Concept, targets []string, b *bundle
 // extractLinksFromAST parses the markdown body using Goldmark and walks the AST to find all link destinations.
 // Links inside inline code or fenced code blocks are automatically bypassed by the parser.
 func extractLinksFromAST(body string) []string {
+	bodyLinks := extractBodyLinksFromAST(body, 1)
+	if len(bodyLinks) == 0 {
+		return nil
+	}
+	targets := make([]string, len(bodyLinks))
+	for i, bl := range bodyLinks {
+		targets[i] = bl.target
+	}
+	return targets
+}
+
+func extractBodyLinksFromAST(body string, startLine int) []bodyLink {
 	if !strings.Contains(body, "[") {
 		return nil
 	}
-	var targets []string
-	reader := text.NewReader([]byte(body))
+	var targets []bodyLink
+	srcBytes := []byte(body)
+	reader := text.NewReader(srcBytes)
 	doc := markdownForBody(body).Parser().Parse(reader)
 
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if entering {
 			if link, ok := n.(*ast.Link); ok {
-				targets = append(targets, string(link.Destination))
+				targets = append(targets, bodyLink{
+					target: string(link.Destination),
+					line:   nodeLineNumber(link, srcBytes, startLine),
+				})
 			}
 		}
 		return ast.WalkContinue, nil
@@ -790,14 +1019,19 @@ func extractLinksFromAST(body string) []string {
 	return targets
 }
 
-func validateHubTarget(c *bundle.Concept, target string, opts Options, rcache remoteCache) []Issue {
+func validateHubTarget(c *bundle.Concept, target string, line int, opts Options, rcache remoteCache) []Issue {
 	var issues []Issue
+	if line <= 0 {
+		line = 1
+	}
 
 	bundleID, conceptID, parseErr := links.ParseHubURI(target)
 	if parseErr != nil {
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      line,
+			RuleID:    RuleMalformedHubURI,
 			Severity:  SeverityError,
 			Message:   fmt.Sprintf("malformed hub:// URI '%s': %v", target, parseErr),
 		})
@@ -819,6 +1053,8 @@ func validateHubTarget(c *bundle.Concept, target string, opts Options, rcache re
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      line,
+			RuleID:    RuleRemoteLinkUnreachable,
 			Severity:  SeverityWarning,
 			Message:   fmt.Sprintf("unable to verify remote link '%s' (%s)", target, entry.errMsg),
 		})
@@ -829,6 +1065,8 @@ func validateHubTarget(c *bundle.Concept, target string, opts Options, rcache re
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      line,
+			RuleID:    RuleBrokenRemoteLink,
 			Severity:  SeverityError,
 			Message:   fmt.Sprintf("broken remote link: concept '%s' not found in remote bundle '%s'", conceptID, bundleID),
 		})
@@ -836,6 +1074,8 @@ func validateHubTarget(c *bundle.Concept, target string, opts Options, rcache re
 		issues = append(issues, Issue{
 			ConceptID: c.ID,
 			Path:      c.Path,
+			Line:      line,
+			RuleID:    RuleRemoteBundleEmpty,
 			Severity:  SeverityWarning,
 			Message:   fmt.Sprintf("remote bundle '%s' could not be resolved or is empty", bundleID),
 		})
@@ -897,6 +1137,10 @@ func validateCitationsWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Option
 
 	for _, cite := range c.Citations {
 		target := cite.URI
+		line := cite.Line
+		if line <= 0 {
+			line = 1
+		}
 
 		// Ignore external links
 		if links.IsExternal(target) {
@@ -909,7 +1153,7 @@ func validateCitationsWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Option
 		}
 
 		if strings.HasPrefix(target, "hub://") {
-			issues = append(issues, validateHubTarget(c, target, opts, rcache)...)
+			issues = append(issues, validateHubTarget(c, target, line, opts, rcache)...)
 			continue
 		}
 
@@ -936,6 +1180,8 @@ func validateCitationsWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Option
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      line,
+				RuleID:    RuleCitationLinkOutsideBundle,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("citation link '%s' references a path outside the bundle", cite.URI),
 			})
@@ -950,6 +1196,8 @@ func validateCitationsWithRoots(c *bundle.Concept, b *bundle.Bundle, opts Option
 			issues = append(issues, Issue{
 				ConceptID: c.ID,
 				Path:      c.Path,
+				Line:      line,
+				RuleID:    RuleBrokenCitationLink,
 				Severity:  SeverityWarning,
 				Message:   fmt.Sprintf("broken citation link: target concept '%s' (resolved from '%s') does not exist", targetConceptID, cite.URI),
 			})

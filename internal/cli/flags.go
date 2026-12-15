@@ -3,7 +3,42 @@ package cli
 import (
 	"flag"
 	"strings"
+
+	"github.com/abcubed3/okf/pkg/parser"
+	"github.com/abcubed3/okf/pkg/projectconfig"
 )
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *stringSliceFlag) Set(val string) error {
+	if strings.TrimSpace(val) != "" {
+		*s = append(*s, val)
+	}
+	return nil
+}
+
+func flagSetMap(fs *flag.FlagSet) map[string]bool {
+	set := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		set[f.Name] = true
+	})
+	return set
+}
+
+func buildParseOptions(projCfg *projectconfig.Config, setFlags map[string]bool, noGitignore bool, ignores []string) parser.ParseOptions {
+	opts := projCfg.ParseOptions()
+	if setFlags["no-gitignore"] {
+		opts.UseGitignore = !noGitignore
+	}
+	if len(ignores) > 0 {
+		opts.IgnorePatterns = append(opts.IgnorePatterns, ignores...)
+	}
+	return opts
+}
 
 type boolFlag interface {
 	flag.Value
