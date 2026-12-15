@@ -337,3 +337,64 @@ func TestParseReaderWithLimit_PooledAllocations(t *testing.T) {
 		t.Fatalf("ParseReaderWithLimit allocated %d B/op, want < %d B/op (scanner buffer should be pooled)", got, maxBytesPerOp)
 	}
 }
+
+func TestParseReader_BodyStartLine(t *testing.T) {
+	tests := []struct {
+		name              string
+		input             string
+		wantBodyStartLine int
+		wantErr           bool
+	}{
+		{
+			name:              "frontmatter directly followed by body",
+			input:             "---\ntype: Metric\n---\n# Title\nLine 5\n",
+			wantBodyStartLine: 4,
+		},
+		{
+			name:              "frontmatter followed by blank line then body",
+			input:             "---\ntype: Metric\ntitle: MRR\n---\n\n# MRR\nBody line\n",
+			wantBodyStartLine: 6,
+		},
+		{
+			name:              "bom prefixed frontmatter with blank line",
+			input:             "\uFEFF---\ntype: Table\n---\n\n\nBody",
+			wantBodyStartLine: 6,
+		},
+		{
+			name:              "no frontmatter",
+			input:             "# Plain\nSecond line\n",
+			wantBodyStartLine: 1,
+		},
+		{
+			name:              "no frontmatter with leading blank lines",
+			input:             "\n\n# Plain\n",
+			wantBodyStartLine: 3,
+		},
+		{
+			name:              "empty body after frontmatter",
+			input:             "---\ntype: Metric\n---\n",
+			wantBodyStartLine: 0,
+		},
+		{
+			name:              "invalid yaml still tracks body start line",
+			input:             "---\ntype: Metric\ntitle: : bad\n---\n\nBody\n",
+			wantBodyStartLine: 6,
+			wantErr:           true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc, err := ParseString[sampleFrontmatter](tt.input, "doc.md")
+			if tt.wantErr && err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if doc.BodyStartLine != tt.wantBodyStartLine {
+				t.Errorf("BodyStartLine = %d, want %d", doc.BodyStartLine, tt.wantBodyStartLine)
+			}
+		})
+	}
+}

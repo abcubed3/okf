@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/abcubed3/okf/pkg/internal/links"
+	"github.com/abcubed3/okf/pkg/parser"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -46,6 +48,8 @@ type PreviewOptions struct {
 	WatchDebounce time.Duration
 	// OpenBrowser opens the preview URL in the system default browser after starting.
 	OpenBrowser bool
+	// ParseOptions controls bundle parsing and ignore rules (defaults to parser.DefaultParseOptions()).
+	ParseOptions *parser.ParseOptions
 	// OutWriter receives user-facing status output (defaults to os.Stdout).
 	OutWriter io.Writer
 	// LogWriter receives diagnostic and rebuild error messages (defaults to os.Stderr).
@@ -58,6 +62,7 @@ type PreviewOptions struct {
 // over HTTP with optional fsnotify file watching and SSE live reload.
 type PreviewServer struct {
 	opts       PreviewOptions
+	parseOpts  parser.ParseOptions
 	bundlePath string
 	outputPath string
 	outputRoot *os.Root
@@ -109,8 +114,13 @@ func NewPreviewServer(opts PreviewOptions) (*PreviewServer, error) {
 		return nil, fmt.Errorf("failed to resolve output path: %w", err)
 	}
 
+	parseOpts := parser.DefaultParseOptions()
+	if opts.ParseOptions != nil {
+		parseOpts = *opts.ParseOptions
+	}
+
 	// Run initial generation before opening the output root or starting HTTP.
-	if err := Generate(absBundle, absOutput); err != nil {
+	if err := GenerateWithOptions(absBundle, absOutput, parseOpts); err != nil {
 		return nil, fmt.Errorf("documentation generation failed: %w", err)
 	}
 
@@ -121,6 +131,7 @@ func NewPreviewServer(opts PreviewOptions) (*PreviewServer, error) {
 
 	return &PreviewServer{
 		opts:       opts,
+		parseOpts:  parseOpts,
 		bundlePath: absBundle,
 		outputPath: absOutput,
 		outputRoot: root,
@@ -396,6 +407,14 @@ func (s *PreviewServer) StartWatcher(ctx context.Context) error {
 }
 
 func (s *PreviewServer) addWatchDirs(watcher *fsnotify.Watcher, rootDir string) error {
+	var ignoreMatcher *parser.IgnoreMatcher
+	if bundleRoot, err := links.OpenBundleRoot(s.bundlePath); err == nil {
+		defer func() { _ = bundleRoot.Close() }()
+		if m, mErr := parser.NewIgnoreMatcher(bundleRoot, s.parseOpts); mErr == nil {
+			ignoreMatcher = m
+		}
+	}
+
 	return filepath.Walk(rootDir, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -403,11 +422,19 @@ func (s *PreviewServer) addWatchDirs(watcher *fsnotify.Watcher, rootDir string) 
 		if !info.IsDir() {
 			return nil
 		}
-		if p != rootDir && strings.HasPrefix(info.Name(), ".") {
+		if p != s.bundlePath && (strings.HasPrefix(info.Name(), ".") || info.Name() == "node_modules") {
 			return filepath.SkipDir
 		}
 		if s.isInsideOutput(p) {
 			return filepath.SkipDir
+		}
+		if ignoreMatcher != nil && p != s.bundlePath {
+			if relPath, relErr := filepath.Rel(s.bundlePath, p); relErr == nil && relPath != "." {
+				if ignoreMatcher.Match(relPath, true) {
+					return filepath.SkipDir
+				}
+				_ = ignoreMatcher.LoadDir(relPath)
+			}
 		}
 		return watcher.Add(p)
 	})
@@ -430,7 +457,7 @@ func (s *PreviewServer) rebuild() {
 	defer s.rebuildMu.Unlock()
 
 	start := time.Now()
-	if err := Generate(s.bundlePath, s.outputPath); err != nil {
+	if err := GenerateWithOptions(s.bundlePath, s.outputPath, s.parseOpts); err != nil {
 		fmt.Fprintf(s.opts.LogWriter, "Rebuild failed: %v\n", err)
 		return
 	}

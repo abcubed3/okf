@@ -14,6 +14,7 @@ import (
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/abcubed3/okf/pkg/parser"
+	"github.com/abcubed3/okf/pkg/projectconfig"
 )
 
 // conceptEntry pairs a parsed concept with its pre-computed content hash.
@@ -24,17 +25,19 @@ type conceptEntry struct {
 
 // SyncOptions configures a sync engine run.
 type SyncOptions struct {
-	BundlePath string
-	ConfigPath string
-	Daemon     bool
-	Interval   int
-	DryRun     bool
+	BundlePath   string
+	ConfigPath   string
+	Daemon       bool
+	Interval     int
+	DryRun       bool
+	ParseOptions *parser.ParseOptions
 }
 
 // Engine orchestrates the sync process across all registered connectors.
 type Engine struct {
 	bundlePath string
 	config     *Config
+	parseOpts  *parser.ParseOptions
 	state      *StateManager
 	connectors []Connector
 	dryRun     bool
@@ -59,6 +62,23 @@ func RunWithOptions(opts SyncOptions) error {
 		return fmt.Errorf("failed to load sync configuration: %w", err)
 	}
 
+	var parseOpts parser.ParseOptions
+	if opts.ParseOptions != nil {
+		parseOpts = *opts.ParseOptions
+	} else if opts.ConfigPath != "" {
+		projCfg, err := projectconfig.LoadIfExists(opts.ConfigPath)
+		if err != nil {
+			return fmt.Errorf("failed to load sync configuration: %w", err)
+		}
+		parseOpts = projCfg.ParseOptions()
+	} else {
+		projCfg, err := projectconfig.Load(opts.BundlePath, "")
+		if err != nil {
+			return fmt.Errorf("failed to load sync configuration: %w", err)
+		}
+		parseOpts = projCfg.ParseOptions()
+	}
+
 	state := NewStateManager(opts.BundlePath)
 	if err := state.Load(); err != nil {
 		log.Printf("Warning: failed to load state, starting fresh: %v", err)
@@ -67,6 +87,7 @@ func RunWithOptions(opts SyncOptions) error {
 	eng := &Engine{
 		bundlePath: opts.BundlePath,
 		config:     cfg,
+		parseOpts:  &parseOpts,
 		state:      state,
 		dryRun:     opts.DryRun,
 		daemon:     opts.Daemon,
@@ -176,11 +197,18 @@ func (e *Engine) includeFilterFor(name string) *IncludeFilter {
 	return nil
 }
 
+func (e *Engine) parseOptions() parser.ParseOptions {
+	if e.parseOpts != nil {
+		return *e.parseOpts
+	}
+	return parser.DefaultParseOptions()
+}
+
 // syncOnce runs a single full push->pull sync cycle across all configured connectors.
 func (e *Engine) syncOnce(ctx context.Context) error {
 	log.Println("Starting sync cycle...")
 
-	parsedBundle, err := parser.ParseBundle(ctx, e.bundlePath)
+	parsedBundle, err := parser.ParseBundleWithOptions(ctx, e.bundlePath, e.parseOptions())
 	if err != nil {
 		return fmt.Errorf("failed to parse local bundle: %w", err)
 	}
