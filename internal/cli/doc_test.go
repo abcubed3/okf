@@ -149,3 +149,222 @@ func TestDocServe_CLIEndToEndAndSIGINT(t *testing.T) {
 		t.Fatal("okf doc serve did not exit within 5 seconds of SIGINT")
 	}
 }
+
+func TestRunDoc_PositionalPathAndOutputAlias(t *testing.T) {
+	samplePath := filepath.Join("..", "..", "testdata", "bundles", "sample")
+	if _, err := os.Stat(samplePath); os.IsNotExist(err) {
+		t.Skipf("sample bundle %q not found", samplePath)
+	}
+
+	cases := []struct {
+		name string
+		args func(outDir string) []string
+	}{
+		{
+			name: "positional path before -o",
+			args: func(outDir string) []string { return []string{samplePath, "-o", outDir} },
+		},
+		{
+			name: "-o before positional path",
+			args: func(outDir string) []string { return []string{"-o", outDir, samplePath} },
+		},
+		{
+			name: "positional path before --output",
+			args: func(outDir string) []string { return []string{samplePath, "--output", outDir} },
+		},
+		{
+			name: "--bundle with -o alias",
+			args: func(outDir string) []string { return []string{"--bundle", samplePath, "-o", outDir} },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			outDir := t.TempDir()
+			if err := cli.RunDoc(tc.args(outDir)); err != nil {
+				t.Fatalf("RunDoc(%v) failed: %v", tc.args(outDir), err)
+			}
+			if _, err := os.Stat(filepath.Join(outDir, "viz.html")); err != nil {
+				t.Fatalf("expected viz.html to exist in %q: %v", outDir, err)
+			}
+			if _, err := os.Stat(filepath.Join(outDir, "concepts", "tables", "users.json")); err != nil {
+				t.Fatalf("expected concepts/tables/users.json to exist in %q: %v", outDir, err)
+			}
+		})
+	}
+}
+
+func TestRunDoc_PositionalAndBundleConflicts(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{
+			name:    "doc both --bundle and positional",
+			args:    []string{"--bundle", "./a", "./b"},
+			wantErr: "cannot specify both --bundle and a positional bundle path",
+		},
+		{
+			name:    "doc positional before --bundle",
+			args:    []string{"./b", "--bundle", "./a"},
+			wantErr: "cannot specify both --bundle and a positional bundle path",
+		},
+		{
+			name:    "doc multiple positional paths",
+			args:    []string{"./a", "./b"},
+			wantErr: "expected at most one bundle path",
+		},
+		{
+			name:    "doc serve both --bundle and positional",
+			args:    []string{"serve", "--bundle", "./a", "./b"},
+			wantErr: "cannot specify both --bundle and a positional bundle path",
+		},
+		{
+			name:    "doc serve multiple positional paths",
+			args:    []string{"serve", "./a", "./b"},
+			wantErr: "expected at most one bundle path",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := cli.RunDoc(tc.args)
+			if err == nil {
+				t.Fatalf("RunDoc(%v) = nil, want error containing %q", tc.args, tc.wantErr)
+			}
+			if !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("RunDoc(%v) error = %q, want substring %q", tc.args, err.Error(), tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestRunDoc_InterspersedHelpConsistentUsage(t *testing.T) {
+	cases := [][]string{
+		{"--help"},
+		{"./bundle", "--help"},
+		{"serve", "--help"},
+		{"serve", "./bundle", "--help"},
+	}
+
+	for _, args := range cases {
+		old := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		os.Stdout = w
+
+		runErr := cli.RunDoc(args)
+
+		_ = w.Close()
+		os.Stdout = old
+		outBytes, readErr := io.ReadAll(r)
+		_ = r.Close()
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		out := string(outBytes)
+
+		if runErr != nil {
+			t.Errorf("RunDoc(%v) returned error: %v", args, runErr)
+		}
+		for _, want := range []string{"okf doc [path] [flags]", "okf doc serve [path] [flags]", "-o, --output <path>"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("RunDoc(%v) usage output missing %q:\n%s", args, want, out)
+			}
+		}
+	}
+}
+
+func TestDocServe_PositionalPathAndOutputAlias(t *testing.T) {
+	samplePath := filepath.Join("..", "..", "testdata", "bundles", "sample")
+	if _, err := os.Stat(samplePath); os.IsNotExist(err) {
+		t.Skipf("sample bundle %q not found", samplePath)
+	}
+
+	binPath := filepath.Join(t.TempDir(), "okf-test")
+	buildCmd := exec.Command("go", "build", "-o", binPath, "../../cmd/okf")
+	if out, err := buildCmd.CombinedOutput(); err != nil {
+		t.Fatalf("failed to build okf binary: %v\n%s", err, string(out))
+	}
+
+	cases := []struct {
+		name string
+		args func(outDir string, port int) []string
+	}{
+		{
+			name: "doc serve with positional path and -o",
+			args: func(outDir string, port int) []string {
+				return []string{"doc", "serve", samplePath, "-o", outDir, "--port", fmt.Sprintf("%d", port), "--no-open", "--no-watch"}
+			},
+		},
+		{
+			name: "doc --serve with positional path and -o",
+			args: func(outDir string, port int) []string {
+				return []string{"doc", samplePath, "--serve", "-o", outDir, "--port", fmt.Sprintf("%d", port), "--no-open", "--no-watch"}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("failed to find free port: %v", err)
+			}
+			port := ln.Addr().(*net.TCPAddr).Port
+			_ = ln.Close()
+
+			outDir := t.TempDir()
+			cmd := exec.Command(binPath, tc.args(outDir, port)...)
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("failed to start %s: %v", tc.name, err)
+			}
+			defer func() {
+				if cmd.Process != nil {
+					_ = cmd.Process.Kill()
+				}
+			}()
+
+			baseURL := fmt.Sprintf("http://127.0.0.1:%d", port)
+			deadline := time.Now().Add(5 * time.Second)
+			var resp *http.Response
+			for time.Now().Before(deadline) {
+				resp, err = http.Get(baseURL + "/")
+				if err == nil {
+					break
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if err != nil {
+				t.Fatalf("preview server did not become ready: %v", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET / status = %d, want 200", resp.StatusCode)
+			}
+
+			if _, err := os.Stat(filepath.Join(outDir, "viz.html")); err != nil {
+				t.Fatalf("expected viz.html to be written to -o directory %q: %v", outDir, err)
+			}
+
+			if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+				t.Fatalf("failed to send SIGINT: %v", err)
+			}
+			waitDone := make(chan error, 1)
+			go func() {
+				waitDone <- cmd.Wait()
+			}()
+			select {
+			case err := <-waitDone:
+				if err != nil {
+					t.Fatalf("preview server exited with error after SIGINT: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("preview server did not exit within 5 seconds of SIGINT")
+			}
+		})
+	}
+}

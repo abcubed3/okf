@@ -17,29 +17,42 @@ import (
 
 func printDocUsage() {
 	fmt.Println("Usage:")
-	fmt.Println("  okf doc [flags]         Compile an OKF bundle into an interactive documentation portal")
-	fmt.Println("  okf doc serve [flags]   Build and serve the documentation portal locally with live reload")
+	fmt.Println("  okf doc [path] [flags]         Compile an OKF bundle into an interactive documentation portal")
+	fmt.Println("  okf doc serve [path] [flags]   Build and serve the documentation portal locally with live reload")
 	fmt.Println("\nFlags for 'okf doc':")
-	fmt.Println("  --bundle <path>     Path to the OKF knowledge bundle directory (default '.')")
-	fmt.Println("  --output <path>     Output directory for generated documentation portal (default 'docs')")
-	fmt.Println("  --config <path>     Path to okf.yaml project configuration file")
-	fmt.Println("  --ignore <pattern>  Additional gitignore-style pattern to exclude (repeatable)")
-	fmt.Println("  --no-gitignore      Disable .gitignore matching during bundle traversal")
-	fmt.Println("  --serve             Start a local preview server with live reload after building")
-	fmt.Println("  --host <host>       Host or IP address to bind the preview server (default '127.0.0.1')")
-	fmt.Println("  --port <port>       Port for the preview server (default 8080)")
-	fmt.Println("  --no-open           Do not automatically open the browser when serving")
-	fmt.Println("  --no-watch          Disable file watching and live reload when serving")
+	fmt.Println("  --bundle <path>       Path to the OKF knowledge bundle directory (default '.')")
+	fmt.Println("  -o, --output <path>   Output directory for generated documentation portal (default 'docs')")
+	fmt.Println("  --config <path>       Path to okf.yaml project configuration file")
+	fmt.Println("  --ignore <pattern>    Additional gitignore-style pattern to exclude (repeatable)")
+	fmt.Println("  --no-gitignore        Disable .gitignore matching during bundle traversal")
+	fmt.Println("  --serve               Start a local preview server with live reload after building")
+	fmt.Println("  --host <host>         Host or IP address to bind the preview server (default '127.0.0.1')")
+	fmt.Println("  --port <port>         Port for the preview server (default 8080)")
+	fmt.Println("  --no-open             Do not automatically open the browser when serving")
+	fmt.Println("  --no-watch            Disable file watching and live reload when serving")
 	fmt.Println("\nFlags for 'okf doc serve':")
-	fmt.Println("  --bundle <path>     Path to the OKF knowledge bundle directory (default '.')")
-	fmt.Println("  --output <path>     Output directory for generated portal (default: temporary directory)")
-	fmt.Println("  --config <path>     Path to okf.yaml project configuration file")
-	fmt.Println("  --ignore <pattern>  Additional gitignore-style pattern to exclude (repeatable)")
-	fmt.Println("  --no-gitignore      Disable .gitignore matching during bundle traversal")
-	fmt.Println("  --host <host>       Host or IP address to bind the preview server (default '127.0.0.1')")
-	fmt.Println("  --port <port>       Port for the preview server (default 8080)")
-	fmt.Println("  --no-open           Do not automatically open the browser")
-	fmt.Println("  --no-watch          Disable file watching and live reload")
+	fmt.Println("  --bundle <path>       Path to the OKF knowledge bundle directory (default '.')")
+	fmt.Println("  -o, --output <path>   Output directory for generated portal (default: temporary directory)")
+	fmt.Println("  --config <path>       Path to okf.yaml project configuration file")
+	fmt.Println("  --ignore <pattern>    Additional gitignore-style pattern to exclude (repeatable)")
+	fmt.Println("  --no-gitignore        Disable .gitignore matching during bundle traversal")
+	fmt.Println("  --host <host>         Host or IP address to bind the preview server (default '127.0.0.1')")
+	fmt.Println("  --port <port>         Port for the preview server (default 8080)")
+	fmt.Println("  --no-open             Do not automatically open the browser")
+	fmt.Println("  --no-watch            Disable file watching and live reload")
+}
+
+func resolveDocBundlePath(flagVal string, bundleSet bool, positional []string) (string, error) {
+	if len(positional) > 1 {
+		return "", fmt.Errorf("expected at most one bundle path, got %d", len(positional))
+	}
+	if len(positional) == 1 {
+		if bundleSet {
+			return "", fmt.Errorf("cannot specify both --bundle and a positional bundle path")
+		}
+		return positional[0], nil
+	}
+	return flagVal, nil
 }
 
 // RunDoc handles the 'doc' subcommand, compiling a bundle into interactive HTML docs
@@ -56,8 +69,11 @@ func RunDoc(args []string) error {
 	}
 
 	fs := flag.NewFlagSet("doc", flag.ContinueOnError)
-	bundlePath := fs.String("bundle", ".", "Path to the OKF knowledge bundle directory")
-	output := fs.String("output", "docs", "Output directory for generated documentation portal")
+	fs.Usage = printDocUsage
+	bundleFlag := fs.String("bundle", ".", "Path to the OKF knowledge bundle directory")
+	var output string
+	fs.StringVar(&output, "output", "docs", "Output directory for generated documentation portal")
+	fs.StringVar(&output, "o", "docs", "Alias for --output")
 	serve := fs.Bool("serve", false, "Start a local preview server with live reload after building")
 	host := fs.String("host", "127.0.0.1", "Host or IP address to bind the preview server")
 	port := fs.Int("port", 8080, "Port for the preview server")
@@ -67,7 +83,8 @@ func RunDoc(args []string) error {
 	var ignorePatterns stringSliceFlag
 	fs.Var(&ignorePatterns, "ignore", "Additional gitignore-style pattern to exclude (repeatable)")
 	noGitignore := fs.Bool("no-gitignore", false, "Disable .gitignore matching during bundle traversal")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
@@ -75,10 +92,13 @@ func RunDoc(args []string) error {
 	}
 
 	setFlags := flagSetMap(fs)
-	targetBundle := *bundlePath
+	targetBundle, err := resolveDocBundlePath(*bundleFlag, setFlags["bundle"], positional)
+	if err != nil {
+		return err
+	}
+
 	var projCfg *projectconfig.Config
-	var err error
-	if !setFlags["bundle"] {
+	if !setFlags["bundle"] && len(positional) == 0 {
 		projCfg, err = projectconfig.Load(".", *configPath)
 		if err != nil {
 			return err
@@ -124,19 +144,20 @@ func RunDoc(args []string) error {
 	}
 
 	parseOpts := buildParseOptions(projCfg, setFlags, *noGitignore, ignorePatterns)
+	outputSet := setFlags["output"] || setFlags["o"]
 
 	if *serve {
 		outDir := ""
-		if setFlags["output"] {
-			outDir = *output
+		if outputSet {
+			outDir = output
 		} else if projCfg.Doc.Output != "" {
 			outDir = projCfg.ResolvePath(projCfg.Doc.Output)
 		}
 		return serveDocResolved(absBundlePath, outDir, hostVal, portVal, !noOpenVal, !noWatchVal, parseOpts)
 	}
 
-	outDir := *output
-	if !setFlags["output"] && projCfg.Doc.Output != "" {
+	outDir := output
+	if !outputSet && projCfg.Doc.Output != "" {
 		outDir = projCfg.ResolvePath(projCfg.Doc.Output)
 	}
 
@@ -157,8 +178,11 @@ func RunDoc(args []string) error {
 
 func runDocServe(args []string) error {
 	fs := flag.NewFlagSet("doc serve", flag.ContinueOnError)
-	bundlePath := fs.String("bundle", ".", "Path to the OKF knowledge bundle directory")
-	output := fs.String("output", "", "Output directory for generated documentation portal (default: temporary directory)")
+	fs.Usage = printDocUsage
+	bundleFlag := fs.String("bundle", ".", "Path to the OKF knowledge bundle directory")
+	var output string
+	fs.StringVar(&output, "output", "", "Output directory for generated documentation portal (default: temporary directory)")
+	fs.StringVar(&output, "o", "", "Alias for --output")
 	host := fs.String("host", "127.0.0.1", "Host or IP address to bind the preview server")
 	port := fs.Int("port", 8080, "Port for the preview server")
 	noOpen := fs.Bool("no-open", false, "Do not automatically open the browser")
@@ -167,7 +191,8 @@ func runDocServe(args []string) error {
 	var ignorePatterns stringSliceFlag
 	fs.Var(&ignorePatterns, "ignore", "Additional gitignore-style pattern to exclude (repeatable)")
 	noGitignore := fs.Bool("no-gitignore", false, "Disable .gitignore matching during bundle traversal")
-	if err := fs.Parse(args); err != nil {
+	positional, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
@@ -175,10 +200,13 @@ func runDocServe(args []string) error {
 	}
 
 	setFlags := flagSetMap(fs)
-	targetBundle := *bundlePath
+	targetBundle, err := resolveDocBundlePath(*bundleFlag, setFlags["bundle"], positional)
+	if err != nil {
+		return err
+	}
+
 	var projCfg *projectconfig.Config
-	var err error
-	if !setFlags["bundle"] {
+	if !setFlags["bundle"] && len(positional) == 0 {
 		projCfg, err = projectconfig.Load(".", *configPath)
 		if err != nil {
 			return err
@@ -206,8 +234,9 @@ func runDocServe(args []string) error {
 		}
 	}
 
-	outDir := *output
-	if !setFlags["output"] && projCfg.Doc.Output != "" {
+	outputSet := setFlags["output"] || setFlags["o"]
+	outDir := output
+	if !outputSet && projCfg.Doc.Output != "" {
 		outDir = projCfg.ResolvePath(projCfg.Doc.Output)
 	}
 	hostVal := *host

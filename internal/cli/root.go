@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 )
 
@@ -23,47 +25,48 @@ func Execute(args []string, version, commit, date string) error {
 	subcommand := args[0]
 	cmdArgs := args[1:]
 
+	var err error
 	switch subcommand {
 	case "init":
-		return RunInit(cmdArgs)
+		err = RunInit(cmdArgs)
 	case "lint":
-		return RunLint(cmdArgs)
+		err = RunLint(cmdArgs)
 	case "inspect":
-		return RunInspect(cmdArgs)
+		err = RunInspect(cmdArgs)
 	case "harvest":
-		return RunHarvest(cmdArgs)
+		err = RunHarvest(cmdArgs)
 	case "assemble":
-		return RunAssemble(cmdArgs)
+		err = RunAssemble(cmdArgs)
 	case "server", "mcp":
-		return RunServer(cmdArgs)
+		err = RunServer(cmdArgs)
 	case "lsp":
-		return RunLsp(cmdArgs)
+		err = RunLsp(cmdArgs)
 	case "doc":
-		return RunDoc(cmdArgs)
+		err = RunDoc(cmdArgs)
 	case "sync":
-		return RunSync(cmdArgs)
+		err = RunSync(cmdArgs)
 	case "export":
-		return RunExport(cmdArgs)
+		err = RunExport(cmdArgs)
 	case "diff":
-		return RunDiff(cmdArgs)
+		err = RunDiff(cmdArgs)
 	case "merge":
-		return RunMerge(cmdArgs)
+		err = RunMerge(cmdArgs)
 	case "publish":
-		return RunPublish(cmdArgs)
+		err = RunPublish(cmdArgs)
 	case "push":
-		return RunPush(cmdArgs)
+		err = RunPush(cmdArgs)
 	case "pull":
-		return RunPull(cmdArgs)
+		err = RunPull(cmdArgs)
 	case "search":
-		return RunSearch(cmdArgs)
+		err = RunSearch(cmdArgs)
 	case "skill":
-		return RunSkill(cmdArgs)
+		err = RunSkill(cmdArgs)
 	case "agent":
-		return RunAgent(cmdArgs)
+		err = RunAgent(cmdArgs)
 	case "ask":
-		return RunAsk(cmdArgs)
+		err = RunAsk(cmdArgs)
 	case "auth":
-		return RunAuth(cmdArgs)
+		err = RunAuth(cmdArgs)
 	case "version", "-v", "--version", "-version":
 		printVersion()
 		return nil
@@ -75,6 +78,11 @@ func Execute(args []string, version, commit, date string) error {
 		printUsage()
 		return fmt.Errorf("unknown command: %s", subcommand)
 	}
+
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
+	}
+	return err
 }
 
 func printVersion() {
