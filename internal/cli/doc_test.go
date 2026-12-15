@@ -127,42 +127,42 @@ func TestRunDoc_PositionalValidationErrorsAndHelp(t *testing.T) {
 		{
 			name:       "doc bundle flag and positional conflict",
 			args:       []string{"--bundle", "./a", "./b"},
-			wantSubstr: "cannot specify both --bundle and positional bundle path",
+			wantSubstr: "cannot specify both --bundle and a positional bundle path",
 		},
 		{
 			name:       "doc positional and trailing bundle flag conflict",
 			args:       []string{"./a", "--bundle", "./b"},
-			wantSubstr: "cannot specify both --bundle and positional bundle path",
+			wantSubstr: "cannot specify both --bundle and a positional bundle path",
 		},
 		{
 			name:       "doc extra positional arguments",
 			args:       []string{"./a", "./b"},
-			wantSubstr: "unexpected extra arguments",
+			wantSubstr: "expected at most one bundle path",
 		},
 		{
 			name:       "doc double dash extra positional arguments",
 			args:       []string{"--", "./a", "./b"},
-			wantSubstr: "unexpected extra arguments",
+			wantSubstr: "expected at most one bundle path",
 		},
 		{
 			name:       "doc double dash treats trailing flags as positional",
 			args:       []string{"--", "--output", "./out"},
-			wantSubstr: "unexpected extra arguments",
+			wantSubstr: "expected at most one bundle path",
 		},
 		{
 			name:       "doc serve bundle flag and positional conflict",
 			args:       []string{"serve", "--bundle", "./a", "./b"},
-			wantSubstr: "cannot specify both --bundle and positional bundle path",
+			wantSubstr: "cannot specify both --bundle and a positional bundle path",
 		},
 		{
 			name:       "doc serve extra positional arguments",
 			args:       []string{"serve", "./a", "./b"},
-			wantSubstr: "unexpected extra arguments",
+			wantSubstr: "expected at most one bundle path",
 		},
 		{
 			name:       "doc serve double dash extra positional arguments",
 			args:       []string{"serve", "--", "./a", "./b"},
-			wantSubstr: "unexpected extra arguments",
+			wantSubstr: "expected at most one bundle path",
 		},
 		{
 			name:       "doc serve positional with trailing invalid port",

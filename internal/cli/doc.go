@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/abcubed3/okf/pkg/generator"
@@ -96,6 +95,10 @@ func RunDoc(args []string) error {
 	targetBundle, err := resolveDocBundlePath(*bundleFlag, setFlags["bundle"], positional)
 	if err != nil {
 		return err
+	}
+
+	if *serve && (*port < 0 || *port > 65535) {
+		return fmt.Errorf("invalid port %d: must be between 0 and 65535", *port)
 	}
 
 	var projCfg *projectconfig.Config
@@ -206,6 +209,10 @@ func runDocServe(args []string) error {
 		return err
 	}
 
+	if *port < 0 || *port > 65535 {
+		return fmt.Errorf("invalid port %d: must be between 0 and 65535", *port)
+	}
+
 	var projCfg *projectconfig.Config
 	if !setFlags["bundle"] && len(positional) == 0 {
 		projCfg, err = projectconfig.Load(".", *configPath)
@@ -259,21 +266,6 @@ func runDocServe(args []string) error {
 
 	parseOpts := buildParseOptions(projCfg, setFlags, *noGitignore, ignorePatterns)
 	return serveDocResolved(absBundlePath, outDir, hostVal, portVal, !noOpenVal, !noWatchVal, parseOpts)
-}
-
-func resolveDocBundlePath(setFlags map[string]bool, flagBundlePath string, positional []string) (string, bool, error) {
-	if len(positional) > 1 {
-		return "", false, fmt.Errorf("unexpected extra arguments: %s (expected at most one bundle path)", strings.Join(positional[1:], " "))
-	}
-
-	if len(positional) == 1 {
-		if setFlags["bundle"] {
-			return "", false, fmt.Errorf("cannot specify both --bundle and positional bundle path %q", positional[0])
-		}
-		return positional[0], true, nil
-	}
-
-	return flagBundlePath, setFlags["bundle"], nil
 }
 
 func serveDocResolved(absBundlePath, outputPath, host string, port int, openBrowser, watch bool, parseOpts parser.ParseOptions) error {
