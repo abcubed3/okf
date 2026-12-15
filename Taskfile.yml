@@ -22,6 +22,22 @@ tasks:
     cmds:
       - go build -ldflags "{{.LDFLAGS}}" -o {{.BINARY_NAME}} ./cmd/okf
 
+  build:wasm:
+    desc: Build the WebAssembly playground binary and copy wasm_exec.js
+    cmds:
+      - mkdir -p dist/wasm
+      - GOOS=js GOARCH=wasm go build -ldflags "-s -w" -o dist/wasm/okf-playground.wasm ./cmd/okf-wasm
+      - |
+        GOROOT_DIR="$(go env GOROOT)"
+        if [ -f "$GOROOT_DIR/lib/wasm/wasm_exec.js" ]; then
+          cp "$GOROOT_DIR/lib/wasm/wasm_exec.js" dist/wasm/wasm_exec.js
+        elif [ -f "$GOROOT_DIR/misc/wasm/wasm_exec.js" ]; then
+          cp "$GOROOT_DIR/misc/wasm/wasm_exec.js" dist/wasm/wasm_exec.js
+        else
+          echo "Error: wasm_exec.js not found in $GOROOT_DIR" >&2
+          exit 1
+        fi
+
   test:
     desc: Run unit tests
     cmds:
