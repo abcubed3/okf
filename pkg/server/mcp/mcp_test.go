@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -714,5 +718,151 @@ func TestMCPServer_DiscoveryOnlyUIMetadata(t *testing.T) {
 		if _, hasURI := uiMeta["resourceUri"]; hasURI {
 			t.Errorf("app-only tool %q should not declare resourceUri", name)
 		}
+	}
+}
+
+func TestStartWatcher_DotPrefixedRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".okf-bundle")
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0o755); err != nil {
+		t.Fatalf("MkdirAll .git failed: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".hidden"), 0o755); err != nil {
+		t.Fatalf("MkdirAll .hidden failed: %v", err)
+	}
+	seedPath := filepath.Join(root, "seed.md")
+	writeConceptFile(t, seedPath, "Seed Concept", "Initial seed", "seed-v0")
+
+	srv, err := NewMCPServer(root)
+	if err != nil {
+		t.Fatalf("NewMCPServer failed: %v", err)
+	}
+	srv.watchDebounce = 30 * time.Millisecond
+
+	var reloadCount atomic.Int64
+	srv.reloadHook = func() {
+		reloadCount.Add(1)
+	}
+
+	if err := srv.StartWatcher(t.Context()); err != nil {
+		t.Fatalf("StartWatcher failed: %v", err)
+	}
+
+	// Edits inside hidden subdirectories should not trigger reloads.
+	writeConceptFile(t, filepath.Join(root, ".git", "ignored.md"), "Git Ignored", "Should be skipped", "git-body")
+	writeConceptFile(t, filepath.Join(root, ".hidden", "ignored.md"), "Hidden Ignored", "Should be skipped", "hidden-body")
+	time.Sleep(4 * srv.watchDebounce)
+	if got := reloadCount.Load(); got != 0 {
+		t.Fatalf("expected 0 reloads for edits in hidden subdirectories, got %d", got)
+	}
+
+	// Editing a file inside the dot-prefixed root should trigger a live reload.
+	writeConceptFile(t, seedPath, "Seed Concept", "Updated seed", "seed-v1")
+	waitForCondition(t, 3*time.Second, "dot-prefixed root edit to reload", func() bool {
+		_, got, err := srv.handleGetConcept(context.Background(), nil, GetConceptArgs{ID: "seed"})
+		return err == nil && strings.Contains(got.Body, "seed-v1")
+	})
+
+	if got := reloadCount.Load(); got < 1 {
+		t.Errorf("expected at least 1 reload for dot-prefixed root edit, got %d", got)
+	}
+}
+
+func TestStartWatcher_NewSubdirectory(t *testing.T) {
+	root := t.TempDir()
+	writeConceptFile(t, filepath.Join(root, "seed.md"), "Seed Concept", "Initial seed", "seed-body")
+
+	srv, err := NewMCPServer(root)
+	if err != nil {
+		t.Fatalf("NewMCPServer failed: %v", err)
+	}
+	srv.watchDebounce = 30 * time.Millisecond
+
+	var reloadCount atomic.Int64
+	srv.reloadHook = func() {
+		reloadCount.Add(1)
+	}
+
+	if err := srv.StartWatcher(t.Context()); err != nil {
+		t.Fatalf("StartWatcher failed: %v", err)
+	}
+
+	// Creating a hidden subdirectory and writing a markdown file inside it should not trigger reloads.
+	hiddenDir := filepath.Join(root, ".hidden", "nested")
+	if err := os.MkdirAll(hiddenDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll hiddenDir failed: %v", err)
+	}
+	writeConceptFile(t, filepath.Join(hiddenDir, "secret.md"), "Secret", "Hidden concept", "secret-body")
+	time.Sleep(4 * srv.watchDebounce)
+	if got := reloadCount.Load(); got != 0 {
+		t.Fatalf("expected 0 reloads for new hidden subdirectory, got %d", got)
+	}
+
+	// Creating and immediately removing a transient directory should not disrupt the watcher.
+	transientDir := filepath.Join(root, "transient")
+	if err := os.MkdirAll(transientDir, 0o755); err == nil {
+		_ = os.RemoveAll(transientDir)
+	}
+
+	// Creating a nested non-hidden subdirectory and writing a markdown file inside it should reload.
+	subDir := filepath.Join(root, "domain", "sub")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll subDir failed: %v", err)
+	}
+	nestedPath := filepath.Join(subDir, "metric.md")
+	writeConceptFile(t, nestedPath, "Nested Metric", "Created in new subdir", "nested-v1")
+
+	waitForCondition(t, 3*time.Second, "new subdirectory concept to load", func() bool {
+		_, got, err := srv.handleGetConcept(context.Background(), nil, GetConceptArgs{ID: "domain/sub/metric"})
+		return err == nil && strings.Contains(got.Body, "nested-v1")
+	})
+
+	// Subsequent edits inside the newly watched subdirectory should also trigger reloads.
+	writeConceptFile(t, nestedPath, "Nested Metric", "Updated in new subdir", "nested-v2")
+	waitForCondition(t, 3*time.Second, "subsequent edit in new subdirectory to reload", func() bool {
+		_, got, err := srv.handleGetConcept(context.Background(), nil, GetConceptArgs{ID: "domain/sub/metric"})
+		return err == nil && strings.Contains(got.Body, "nested-v2")
+	})
+}
+
+func TestStartWatcher_RenameMarkdownFile(t *testing.T) {
+	root := t.TempDir()
+	aPath := filepath.Join(root, "a.md")
+	writeConceptFile(t, aPath, "Concept A", "To be renamed", "body-a")
+	writeConceptFile(t, filepath.Join(root, "keep.md"), "Concept Keep", "Remains", "body-keep")
+
+	srv, err := NewMCPServer(root)
+	if err != nil {
+		t.Fatalf("NewMCPServer failed: %v", err)
+	}
+	srv.watchDebounce = 30 * time.Millisecond
+
+	var reloadCount atomic.Int64
+	srv.reloadHook = func() {
+		reloadCount.Add(1)
+	}
+
+	if err := srv.StartWatcher(t.Context()); err != nil {
+		t.Fatalf("StartWatcher failed: %v", err)
+	}
+
+	if _, _, err := srv.handleGetConcept(context.Background(), nil, GetConceptArgs{ID: "a"}); err != nil {
+		t.Fatalf("expected concept 'a' to exist before rename: %v", err)
+	}
+
+	if err := os.Rename(aPath, filepath.Join(root, "a.md.bak")); err != nil {
+		t.Fatalf("Rename failed: %v", err)
+	}
+
+	waitForCondition(t, 3*time.Second, "renamed markdown file 'a' to be removed from bundle", func() bool {
+		_, res, err := srv.handleListConcepts(context.Background(), nil, ListConceptsArgs{})
+		if err != nil || len(res.Concepts) != 1 {
+			return false
+		}
+		_, _, getErr := srv.handleGetConcept(context.Background(), nil, GetConceptArgs{ID: "a"})
+		return getErr != nil
+	})
+
+	if got := reloadCount.Load(); got < 1 {
+		t.Errorf("expected at least 1 reload after renaming a.md to a.md.bak, got %d", got)
 	}
 }
