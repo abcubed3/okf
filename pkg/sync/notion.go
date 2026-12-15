@@ -6,16 +6,19 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/abcubed3/okf/pkg/bundle"
 	"github.com/jomei/notionapi"
 	"go.yaml.in/yaml/v4"
+	"golang.org/x/sync/errgroup"
 )
 
 const (
-	notionMaxRichText    = 2000
-	notionMaxBlocksBatch = 100
+	notionMaxRichText      = 2000
+	notionMaxBlocksBatch   = 100
+	notionMaxConcurrentOps = 4
 )
 
 type NotionConnector struct {
@@ -229,25 +232,96 @@ func (c *NotionConnector) createPage(ctx context.Context, conceptID, title strin
 }
 
 func (c *NotionConnector) updatePage(ctx context.Context, pageID string, blocks []notionapi.Block) (string, error) {
-	oldIDs, err := c.listBlockIDs(ctx, pageID)
+	existing, err := c.listBlocks(ctx, pageID)
 	if err != nil {
 		return "", err
 	}
 
-	for i := 0; i < len(blocks); i += notionMaxBlocksBatch {
-		end := min(i+notionMaxBlocksBatch, len(blocks))
-		if _, err := c.sdk.Block.AppendChildren(ctx, notionapi.BlockID(pageID), &notionapi.AppendBlockChildrenRequest{
-			Children: blocks[i:end],
-		}); err != nil {
-			return "", err
+	var (
+		latestMu     sync.Mutex
+		latestEdited time.Time
+	)
+	recordEdited := func(blk notionapi.Block) {
+		if blk == nil {
+			return
+		}
+		t := blk.GetLastEditedTime()
+		if t == nil || t.IsZero() {
+			return
+		}
+		latestMu.Lock()
+		if t.After(latestEdited) {
+			latestEdited = *t
+		}
+		latestMu.Unlock()
+	}
+
+	type blockUpdateOp struct {
+		id  notionapi.BlockID
+		req *notionapi.BlockUpdateRequest
+	}
+
+	common := min(len(existing), len(blocks))
+	typeMismatch := false
+	var toUpdate []blockUpdateOp
+	for i := range common {
+		eType, eLang, eText, eOK := notionBlockSpec(existing[i])
+		dType, dLang, dText, dOK := notionBlockSpec(blocks[i])
+		if !eOK || !dOK || eType != dType || existing[i].GetID() == "" {
+			typeMismatch = true
+			break
+		}
+		if eLang != dLang || eText != dText {
+			req, ok := notionBlockUpdateRequest(blocks[i])
+			if !ok {
+				typeMismatch = true
+				break
+			}
+			toUpdate = append(toUpdate, blockUpdateOp{
+				id:  existing[i].GetID(),
+				req: req,
+			})
 		}
 	}
 
-	// Delete old blocks only after new blocks are safely appended.
-	for _, bid := range oldIDs {
-		if _, err := c.sdk.Block.Delete(ctx, bid); err != nil {
-			log.Printf("[notion] Warning: failed to delete old block %s: %v", bid, err)
+	if typeMismatch {
+		if err := c.appendBlocksBatched(ctx, pageID, blocks, recordEdited); err != nil {
+			return "", err
 		}
+		// Delete old blocks only after new blocks are safely appended.
+		c.deleteBlocksConcurrently(ctx, existing, recordEdited)
+	} else {
+		if len(toUpdate) > 0 {
+			g, gctx := errgroup.WithContext(ctx)
+			g.SetLimit(notionMaxConcurrentOps)
+			for _, op := range toUpdate {
+				g.Go(func() error {
+					updated, err := c.sdk.Block.Update(gctx, op.id, op.req)
+					if err != nil {
+						return err
+					}
+					recordEdited(updated)
+					return nil
+				})
+			}
+			if err := g.Wait(); err != nil {
+				return "", err
+			}
+		}
+
+		if len(blocks) > len(existing) {
+			if err := c.appendBlocksBatched(ctx, pageID, blocks[len(existing):], recordEdited); err != nil {
+				return "", err
+			}
+		}
+
+		if len(existing) > len(blocks) {
+			c.deleteBlocksConcurrently(ctx, existing[len(blocks):], recordEdited)
+		}
+	}
+
+	if !latestEdited.IsZero() {
+		return latestEdited.UTC().Format(time.RFC3339Nano), nil
 	}
 
 	page, err := c.sdk.Page.Get(ctx, notionapi.PageID(pageID))
@@ -257,8 +331,111 @@ func (c *NotionConnector) updatePage(ctx context.Context, pageID string, blocks 
 	return "", nil
 }
 
-func (c *NotionConnector) listBlockIDs(ctx context.Context, blockID string) ([]notionapi.BlockID, error) {
-	var ids []notionapi.BlockID
+func (c *NotionConnector) appendBlocksBatched(ctx context.Context, pageID string, blocks []notionapi.Block, recordEdited func(notionapi.Block)) error {
+	for i := 0; i < len(blocks); i += notionMaxBlocksBatch {
+		end := min(i+notionMaxBlocksBatch, len(blocks))
+		res, err := c.sdk.Block.AppendChildren(ctx, notionapi.BlockID(pageID), &notionapi.AppendBlockChildrenRequest{
+			Children: blocks[i:end],
+		})
+		if err != nil {
+			return err
+		}
+		if res != nil {
+			for _, blk := range res.Results {
+				recordEdited(blk)
+			}
+		}
+	}
+	return nil
+}
+
+func (c *NotionConnector) deleteBlocksConcurrently(ctx context.Context, blocks []notionapi.Block, recordEdited func(notionapi.Block)) {
+	if len(blocks) == 0 {
+		return
+	}
+	var g errgroup.Group
+	g.SetLimit(notionMaxConcurrentOps)
+	for _, blk := range blocks {
+		if blk == nil || blk.GetID() == "" {
+			continue
+		}
+		bid := blk.GetID()
+		g.Go(func() error {
+			deleted, err := c.sdk.Block.Delete(ctx, bid)
+			if err != nil {
+				log.Printf("[notion] Warning: failed to delete old block %s: %v", bid, err)
+				return nil
+			}
+			recordEdited(deleted)
+			return nil
+		})
+	}
+	_ = g.Wait()
+}
+
+func notionBlockSpec(blk notionapi.Block) (notionapi.BlockType, string, string, bool) {
+	if blk == nil {
+		return "", "", "", false
+	}
+	switch b := blk.(type) {
+	case *notionapi.CodeBlock:
+		if b == nil {
+			return "", "", "", false
+		}
+		return notionapi.BlockTypeCode, b.Code.Language, concatNotionRichText(b.Code.RichText), true
+	case notionapi.CodeBlock:
+		return notionapi.BlockTypeCode, b.Code.Language, concatNotionRichText(b.Code.RichText), true
+	case *notionapi.ParagraphBlock:
+		if b == nil {
+			return "", "", "", false
+		}
+		return notionapi.BlockTypeParagraph, "", concatNotionRichText(b.Paragraph.RichText), true
+	case notionapi.ParagraphBlock:
+		return notionapi.BlockTypeParagraph, "", concatNotionRichText(b.Paragraph.RichText), true
+	default:
+		return blk.GetType(), "", "", false
+	}
+}
+
+func notionBlockUpdateRequest(blk notionapi.Block) (*notionapi.BlockUpdateRequest, bool) {
+	switch b := blk.(type) {
+	case *notionapi.CodeBlock:
+		if b == nil {
+			return nil, false
+		}
+		code := b.Code
+		return &notionapi.BlockUpdateRequest{Code: &code}, true
+	case notionapi.CodeBlock:
+		code := b.Code
+		return &notionapi.BlockUpdateRequest{Code: &code}, true
+	case *notionapi.ParagraphBlock:
+		if b == nil {
+			return nil, false
+		}
+		para := b.Paragraph
+		return &notionapi.BlockUpdateRequest{Paragraph: &para}, true
+	case notionapi.ParagraphBlock:
+		para := b.Paragraph
+		return &notionapi.BlockUpdateRequest{Paragraph: &para}, true
+	default:
+		return nil, false
+	}
+}
+
+func concatNotionRichText(rts []notionapi.RichText) string {
+	var sb strings.Builder
+	for _, rt := range rts {
+		if rt.PlainText != "" {
+			sb.WriteString(rt.PlainText)
+		} else if rt.Text != nil {
+			sb.WriteString(rt.Text.Content)
+		}
+	}
+	return sb.String()
+}
+
+func (c *NotionConnector) listBlocks(ctx context.Context, blockID string) ([]notionapi.Block, error) {
+	var blocks []notionapi.Block
 	var cursor notionapi.Cursor
 	for {
 		res, err := c.sdk.Block.GetChildren(ctx, notionapi.BlockID(blockID), &notionapi.Pagination{
@@ -268,15 +445,13 @@ func (c *NotionConnector) listBlockIDs(ctx context.Context, blockID string) ([]n
 		if err != nil {
 			return nil, err
 		}
-		for _, blk := range res.Results {
-			ids = append(ids, blk.GetID())
-		}
+		blocks = append(blocks, res.Results...)
 		if !res.HasMore || res.NextCursor == "" {
 			break
 		}
 		cursor = notionapi.Cursor(res.NextCursor)
 	}
-	return ids, nil
+	return blocks, nil
 }
 
 func (c *NotionConnector) listPages(ctx context.Context) ([]notionPageMeta, error) {
