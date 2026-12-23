@@ -196,6 +196,141 @@ func TestReloadBundle_PreservesSnapshotOnError(t *testing.T) {
 	}
 }
 
+func TestStartWatcher_DirectoryReorganization(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "bundle")
+	outside := filepath.Join(parent, "outside")
+	if err := os.MkdirAll(filepath.Join(root, "alpha"), 0o755); err != nil {
+		t.Fatalf("MkdirAll alpha: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "hide_me"), 0o755); err != nil {
+		t.Fatalf("MkdirAll hide_me: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "move_out"), 0o755); err != nil {
+		t.Fatalf("MkdirAll move_out: %v", err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatalf("MkdirAll outside: %v", err)
+	}
+
+	writeConceptFile(t, filepath.Join(root, "keep.md"), "Keep", "Remains", "keep-body")
+	writeConceptFile(t, filepath.Join(root, "alpha", "metric.md"), "Alpha Metric", "Will be renamed in-place", "alpha-body")
+	writeConceptFile(t, filepath.Join(root, "hide_me", "secret.md"), "Hide Me", "Will be hidden", "hide-body")
+	writeConceptFile(t, filepath.Join(root, "move_out", "gone.md"), "Move Out", "Will be moved out", "gone-body")
+
+	srv, err := NewMCPServer(root)
+	if err != nil {
+		t.Fatalf("NewMCPServer failed: %v", err)
+	}
+	srv.watchDebounce = 30 * time.Millisecond
+
+	if err := srv.StartWatcher(t.Context()); err != nil {
+		t.Fatalf("StartWatcher failed: %v", err)
+	}
+
+	hasConcept := func(id string) bool {
+		_, _, getErr := srv.handleGetConcept(context.Background(), nil, GetConceptArgs{ID: id})
+		return getErr == nil
+	}
+	listIDs := func() []string {
+		_, res, listErr := srv.handleListConcepts(context.Background(), nil, ListConceptsArgs{})
+		if listErr != nil {
+			return nil
+		}
+		ids := make([]string, 0, len(res.Concepts))
+		for _, c := range res.Concepts {
+			ids = append(ids, c.ID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+
+	// 1. Move a subdirectory out of the bundle.
+	if err := os.Rename(filepath.Join(root, "move_out"), filepath.Join(outside, "move_out")); err != nil {
+		t.Fatalf("Rename move_out failed: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "move_out/gone removed from MCP responses", func() bool {
+		return !hasConcept("move_out/gone") && !slices.Contains(listIDs(), "move_out/gone")
+	})
+
+	// 2. Rename a subdirectory to a hidden (dot-prefixed) name.
+	if err := os.Rename(filepath.Join(root, "hide_me"), filepath.Join(root, ".hide_me")); err != nil {
+		t.Fatalf("Rename hide_me -> .hide_me failed: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "hide_me/secret removed after hiding folder", func() bool {
+		return !hasConcept("hide_me/secret") && !slices.Contains(listIDs(), "hide_me/secret")
+	})
+
+	// 3. Rename a subdirectory in-place within the bundle.
+	if err := os.Rename(filepath.Join(root, "alpha"), filepath.Join(root, "beta")); err != nil {
+		t.Fatalf("Rename alpha -> beta failed: %v", err)
+	}
+	waitForCondition(t, 3*time.Second, "alpha/metric replaced by beta/metric", func() bool {
+		ids := listIDs()
+		return !hasConcept("alpha/metric") &&
+			!slices.Contains(ids, "alpha/metric") &&
+			hasConcept("beta/metric") &&
+			slices.Contains(ids, "beta/metric")
+	})
+
+	// Subsequent edit inside renamed directory should still be watched and reloaded.
+	writeConceptFile(t, filepath.Join(root, "beta", "metric.md"), "Beta Metric", "Updated after rename", "beta-updated-body")
+	waitForCondition(t, 3*time.Second, "edit inside renamed beta/metric to reload", func() bool {
+		_, got, getErr := srv.handleGetConcept(context.Background(), nil, GetConceptArgs{ID: "beta/metric"})
+		return getErr == nil && strings.Contains(got.Body, "beta-updated-body")
+	})
+}
+
+func TestStartWatcher_IgnoresNodeModulesAndOKFIgnore(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".okfignore"), []byte("ignored_dir/\n"), 0o644); err != nil {
+		t.Fatalf("write .okfignore: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "node_modules", "pkg"), 0o755); err != nil {
+		t.Fatalf("MkdirAll node_modules: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "ignored_dir"), 0o755); err != nil {
+		t.Fatalf("MkdirAll ignored_dir: %v", err)
+	}
+	writeConceptFile(t, filepath.Join(root, "keep.md"), "Keep", "Tracked concept", "keep-v0")
+
+	srv, err := NewMCPServer(root)
+	if err != nil {
+		t.Fatalf("NewMCPServer failed: %v", err)
+	}
+	srv.watchDebounce = 30 * time.Millisecond
+
+	var reloadCount atomic.Int64
+	srv.reloadHook = func() {
+		reloadCount.Add(1)
+	}
+
+	if err := srv.StartWatcher(t.Context()); err != nil {
+		t.Fatalf("StartWatcher failed: %v", err)
+	}
+
+	// Create and edit markdown files inside pre-existing node_modules and .okfignore-matched dirs.
+	writeConceptFile(t, filepath.Join(root, "node_modules", "pkg", "dep.md"), "Dep", "Ignored dep", "dep-v1")
+	writeConceptFile(t, filepath.Join(root, "node_modules", "pkg", "dep.md"), "Dep", "Ignored dep", "dep-v2")
+	writeConceptFile(t, filepath.Join(root, "ignored_dir", "skip.md"), "Skip", "Ignored doc", "skip-v1")
+	writeConceptFile(t, filepath.Join(root, "ignored_dir", "skip.md"), "Skip", "Ignored doc", "skip-v2")
+
+	// Also dynamically create a nested directory under node_modules and ignored_dir.
+	if err := os.MkdirAll(filepath.Join(root, "node_modules", "newpkg"), 0o755); err != nil {
+		t.Fatalf("MkdirAll node_modules/newpkg: %v", err)
+	}
+	writeConceptFile(t, filepath.Join(root, "node_modules", "newpkg", "new.md"), "NewDep", "Ignored", "new-dep")
+	if err := os.MkdirAll(filepath.Join(root, "ignored_dir", "nested"), 0o755); err != nil {
+		t.Fatalf("MkdirAll ignored_dir/nested: %v", err)
+	}
+	writeConceptFile(t, filepath.Join(root, "ignored_dir", "nested", "skip2.md"), "Skip2", "Ignored", "skip-2")
+
+	time.Sleep(5 * srv.watchDebounce)
+	if got := reloadCount.Load(); got != 0 {
+		t.Fatalf("expected 0 reloads for edits inside node_modules and .okfignore dirs, got %d", got)
+	}
+}
+
 func createSyntheticBundle(tb testing.TB, count int) string {
 	tb.Helper()
 	dir := tb.TempDir()

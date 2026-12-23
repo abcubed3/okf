@@ -477,3 +477,183 @@ func TestInjectLiveReloadScript(t *testing.T) {
 		t.Errorf("injectLiveReloadScript() =\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestPreviewServer_SSELiveReloadOnDirectoryOperations(t *testing.T) {
+	parent := t.TempDir()
+	bundleDir := filepath.Join(parent, "bundle")
+	outsideDir := filepath.Join(parent, "outside")
+	outDir := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(bundleDir, "tables"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(outsideDir, "metrics"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(bundleDir, "tables", "users.md"),
+		[]byte("---\ntype: Table\ntitle: Users\n---\nUSERS_BODY\n"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(
+		filepath.Join(outsideDir, "metrics", "mrr.md"),
+		[]byte("---\ntype: Metric\ntitle: MRR\n---\nMRR_BODY\n"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	var outBuf, logBuf syncBuffer
+	srv, err := NewPreviewServer(PreviewOptions{
+		BundlePath:    bundleDir,
+		OutputPath:    outDir,
+		Host:          "127.0.0.1",
+		Port:          0,
+		Watch:         true,
+		WatchDebounce: 30 * time.Millisecond,
+		OpenBrowser:   false,
+		OutWriter:     &outBuf,
+		LogWriter:     &logBuf,
+	})
+	if err != nil {
+		t.Fatalf("NewPreviewServer() failed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- srv.Serve(ctx)
+	}()
+
+	var baseURL string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		outStr := outBuf.String()
+		if idx := strings.Index(outStr, "http://127.0.0.1:"); idx != -1 {
+			line := outStr[idx:]
+			if before, _, ok := strings.Cut(line, "\n"); ok {
+				baseURL = strings.TrimRight(strings.TrimSpace(before), "/")
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if baseURL == "" {
+		t.Fatalf("server did not print preview URL; output=%q log=%q", outBuf.String(), logBuf.String())
+	}
+
+	sseCtx, sseCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer sseCancel()
+	sseReq, err := http.NewRequestWithContext(sseCtx, http.MethodGet, baseURL+sseEventsPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseResp, err := http.DefaultClient.Do(sseReq)
+	if err != nil {
+		t.Fatalf("SSE connect failed: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	reader := bufio.NewReader(sseResp.Body)
+	firstLine, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("failed reading initial SSE comment: %v", err)
+	}
+	if !strings.HasPrefix(firstLine, ": connected") {
+		t.Fatalf("expected ': connected' line, got %q", firstLine)
+	}
+
+	reloadEvents := make(chan struct{}, 16)
+	go func() {
+		for {
+			line, readErr := reader.ReadString('\n')
+			if readErr != nil {
+				return
+			}
+			if strings.TrimSpace(line) == "event: reload" {
+				reloadEvents <- struct{}{}
+			}
+		}
+	}()
+
+	waitReload := func(step string) {
+		t.Helper()
+		select {
+		case <-reloadEvents:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for SSE reload event after %s; out=%q log=%q", step, outBuf.String(), logBuf.String())
+		}
+		// Drain any extra coalesced reload event briefly so the next step starts clean.
+		for {
+			select {
+			case <-reloadEvents:
+			default:
+				return
+			}
+		}
+	}
+
+	getStatus := func(urlPath string) (int, string) {
+		t.Helper()
+		resp, reqErr := http.Get(baseURL + urlPath)
+		if reqErr != nil {
+			t.Fatalf("GET %s failed: %v", urlPath, reqErr)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(body)
+	}
+
+	// 1. Directory rename in-place: tables -> entities.
+	if err := os.Rename(filepath.Join(bundleDir, "tables"), filepath.Join(bundleDir, "entities")); err != nil {
+		t.Fatalf("rename tables -> entities failed: %v", err)
+	}
+	waitReload("directory rename")
+	if code, body := getStatus("/concepts/entities/users.json"); code != http.StatusOK || !strings.Contains(body, "USERS_BODY") {
+		t.Fatalf("after rename: GET /concepts/entities/users.json = (%d, %q), want 200 with USERS_BODY", code, body)
+	}
+	if code, _ := getStatus("/concepts/tables/users.json"); code != http.StatusNotFound {
+		t.Fatalf("after rename: GET /concepts/tables/users.json = %d, want 404", code)
+	}
+
+	// 2. Move-in of a populated directory: outside/metrics -> bundle/metrics.
+	if err := os.Rename(filepath.Join(outsideDir, "metrics"), filepath.Join(bundleDir, "metrics")); err != nil {
+		t.Fatalf("move-in metrics failed: %v", err)
+	}
+	waitReload("directory move-in")
+	if code, body := getStatus("/concepts/metrics/mrr.json"); code != http.StatusOK || !strings.Contains(body, "MRR_BODY") {
+		t.Fatalf("after move-in: GET /concepts/metrics/mrr.json = (%d, %q), want 200 with MRR_BODY", code, body)
+	}
+
+	// 3. Move-out of a watched directory: bundle/entities -> outside/entities.
+	if err := os.Rename(filepath.Join(bundleDir, "entities"), filepath.Join(outsideDir, "entities")); err != nil {
+		t.Fatalf("move-out entities failed: %v", err)
+	}
+	waitReload("directory move-out")
+	if code, _ := getStatus("/concepts/entities/users.json"); code != http.StatusNotFound {
+		t.Fatalf("after move-out: GET /concepts/entities/users.json = %d, want 404", code)
+	}
+
+	// 4. Hide a watched directory: bundle/metrics -> bundle/.metrics.
+	if err := os.Rename(filepath.Join(bundleDir, "metrics"), filepath.Join(bundleDir, ".metrics")); err != nil {
+		t.Fatalf("hide metrics failed: %v", err)
+	}
+	waitReload("directory hide")
+	if code, _ := getStatus("/concepts/metrics/mrr.json"); code != http.StatusNotFound {
+		t.Fatalf("after hide: GET /concepts/metrics/mrr.json = %d, want 404", code)
+	}
+
+	cancel()
+	select {
+	case err := <-serveDone:
+		if err != nil {
+			t.Fatalf("Serve() returned unexpected error on shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve() did not shut down cleanly within 3s")
+	}
+}

@@ -186,8 +186,11 @@ func GenerateWithOptions(bundlePath, outputPath string, parseOpts parser.ParseOp
 		return fmt.Errorf("failed to create output directory: %w", err)
 	}
 
-	// 4. Ensure concepts sub-directory exists
+	// 4. Reset concepts sub-directory so removed or renamed concepts do not leave stale JSON files
 	conceptsDir := filepath.Join(outputPath, "concepts")
+	if err := os.RemoveAll(conceptsDir); err != nil {
+		return fmt.Errorf("failed to clean concepts directory: %w", err)
+	}
 	if err := os.MkdirAll(conceptsDir, 0755); err != nil {
 		return fmt.Errorf("failed to create concepts directory: %w", err)
 	}
