@@ -5,7 +5,6 @@ package mcp
 import (
 	"context"
 	"crypto/subtle"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -21,10 +20,10 @@ import (
 	"github.com/abcubed3/okf/pkg/ai"
 	"github.com/abcubed3/okf/pkg/assembly"
 	"github.com/abcubed3/okf/pkg/bundle"
+	"github.com/abcubed3/okf/pkg/internal/bundlewatch"
 	"github.com/abcubed3/okf/pkg/parser"
 	"github.com/abcubed3/okf/pkg/skill"
 	"github.com/abcubed3/okf/pkg/telemetry"
-	"github.com/fsnotify/fsnotify"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"go.opentelemetry.io/otel/propagation"
 	"go.yaml.in/yaml/v4"
@@ -489,133 +488,19 @@ func (s *Server) StartHTTPContext(ctx context.Context, addr string) error {
 
 // StartWatcher sets up fsnotify to monitor bundle updates in the background.
 func (s *Server) StartWatcher(ctx context.Context) error {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return err
-	}
-
-	if _, err := addWatchDirs(watcher, s.bundlePath); err != nil {
-		_ = watcher.Close()
-		return err
-	}
-
 	debounce := s.watchDebounce
 	if debounce <= 0 {
 		debounce = defaultWatchDebounce
 	}
 
-	reloadCh := make(chan struct{}, 1)
-
-	// Single background reload worker ensures at most one follow-up reload is queued
-	// while watcher.Events stays continuously drained.
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case _, ok := <-reloadCh:
-				if !ok {
-					return
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				s.reloadBundle()
-			}
-		}
-	}()
-
-	go func() {
-		var (
-			timer   *time.Timer
-			timerCh <-chan time.Time
-		)
-		defer func() {
-			if timer != nil {
-				timer.Stop()
-			}
-			_ = watcher.Close()
-			close(reloadCh)
-		}()
-		scheduleReload := func() {
-			if timer == nil {
-				timer = time.NewTimer(debounce)
-			} else {
-				timer.Reset(debounce)
-			}
-			timerCh = timer.C
-		}
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case event, ok := <-watcher.Events:
-				if !ok {
-					return
-				}
-				// Dynamically watch newly created non-hidden subdirectories.
-				if event.Has(fsnotify.Create) {
-					if info, statErr := os.Stat(event.Name); statErr == nil && info.IsDir() {
-						if !strings.HasPrefix(info.Name(), ".") {
-							if hasMD, _ := addWatchDirs(watcher, event.Name); hasMD {
-								scheduleReload()
-							}
-						}
-					}
-				}
-				if filepath.Ext(event.Name) == ".md" {
-					if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
-						scheduleReload()
-					}
-				}
-			case <-timerCh:
-				timerCh = nil
-				select {
-				case reloadCh <- struct{}{}:
-				default:
-				}
-			case err, ok := <-watcher.Errors:
-				if !ok {
-					return
-				}
-				fmt.Fprintf(os.Stderr, "Watcher error: %v\n", err)
-			}
-		}
-	}()
-
-	return nil
-}
-
-// addWatchDirs recursively registers non-hidden directories under rootDir with watcher
-// and reports whether any Markdown files were encountered during the walk.
-func addWatchDirs(watcher *fsnotify.Watcher, rootDir string) (bool, error) {
-	rootDir = filepath.Clean(rootDir)
-	hasMarkdown := false
-	err := filepath.Walk(rootDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			if path != rootDir && errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		if info.IsDir() {
-			if path != rootDir && strings.HasPrefix(info.Name(), ".") {
-				return filepath.SkipDir
-			}
-			if addErr := watcher.Add(path); addErr != nil {
-				if path != rootDir && errors.Is(addErr, os.ErrNotExist) {
-					return nil
-				}
-				return addErr
-			}
-			return nil
-		}
-		if filepath.Ext(path) == ".md" {
-			hasMarkdown = true
-		}
-		return nil
+	_, err := bundlewatch.Start(ctx, bundlewatch.Config{
+		BundlePath:   s.bundlePath,
+		ParseOptions: parser.DefaultParseOptions(),
+		Debounce:     debounce,
+		LogWriter:    os.Stderr,
+		OnReload:     s.reloadBundle,
 	})
-	return hasMarkdown, err
+	return err
 }
 
 // reloadBundle parses the bundle root directory again to load modifications.

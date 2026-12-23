@@ -18,9 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/abcubed3/okf/pkg/internal/links"
+	"github.com/abcubed3/okf/pkg/internal/bundlewatch"
 	"github.com/abcubed3/okf/pkg/parser"
-	"github.com/fsnotify/fsnotify"
 )
 
 const (
@@ -311,133 +310,20 @@ func injectLiveReloadScript(htmlBytes []byte) []byte {
 }
 
 // StartWatcher starts the recursive fsnotify watcher on the bundle directory.
-// It skips hidden directories and the output directory (if nested inside the bundle).
+// It skips hidden directories, node_modules, ignored directories, and the output
+// directory (if nested inside the bundle).
 func (s *PreviewServer) StartWatcher(ctx context.Context) error {
-	watcher, err := fsnotify.NewWatcher()
-	if err != nil {
-		return err
-	}
-
-	if err := s.addWatchDirs(watcher, s.bundlePath); err != nil {
-		_ = watcher.Close()
-		return err
-	}
-
-	reloadCh := make(chan struct{}, 1)
-
-	s.watcherWg.Go(func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-s.doneCh:
-				return
-			case _, ok := <-reloadCh:
-				if !ok {
-					return
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				s.rebuild()
-			}
-		}
+	_, err := bundlewatch.Start(ctx, bundlewatch.Config{
+		BundlePath:   s.bundlePath,
+		ParseOptions: s.parseOpts,
+		Debounce:     s.opts.WatchDebounce,
+		ExcludeDir:   s.isInsideOutput,
+		LogWriter:    s.opts.LogWriter,
+		StopCh:       s.doneCh,
+		WaitGroup:    &s.watcherWg,
+		OnReload:     s.rebuild,
 	})
-
-	s.watcherWg.Go(func() {
-		var (
-			timer   *time.Timer
-			timerCh <-chan time.Time
-		)
-		defer func() {
-			if timer != nil {
-				timer.Stop()
-			}
-			_ = watcher.Close()
-			close(reloadCh)
-		}()
-
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-s.doneCh:
-				return
-			case event, ok := <-watcher.Events:
-				if !ok {
-					return
-				}
-				if s.isInsideOutput(event.Name) {
-					continue
-				}
-				// Dynamically watch newly created non-hidden subdirectories.
-				if event.Has(fsnotify.Create) {
-					if info, statErr := os.Stat(event.Name); statErr == nil && info.IsDir() {
-						if !strings.HasPrefix(info.Name(), ".") {
-							_ = s.addWatchDirs(watcher, event.Name)
-						}
-					}
-				}
-				if filepath.Ext(event.Name) == ".md" {
-					if event.Has(fsnotify.Write) || event.Has(fsnotify.Create) || event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
-						if timer == nil {
-							timer = time.NewTimer(s.opts.WatchDebounce)
-						} else {
-							timer.Reset(s.opts.WatchDebounce)
-						}
-						timerCh = timer.C
-					}
-				}
-			case <-timerCh:
-				timerCh = nil
-				select {
-				case reloadCh <- struct{}{}:
-				default:
-				}
-			case watchErr, ok := <-watcher.Errors:
-				if !ok {
-					return
-				}
-				fmt.Fprintf(s.opts.LogWriter, "Watcher error: %v\n", watchErr)
-			}
-		}
-	})
-
-	return nil
-}
-
-func (s *PreviewServer) addWatchDirs(watcher *fsnotify.Watcher, rootDir string) error {
-	var ignoreMatcher *parser.IgnoreMatcher
-	if bundleRoot, err := links.OpenBundleRoot(s.bundlePath); err == nil {
-		defer func() { _ = bundleRoot.Close() }()
-		if m, mErr := parser.NewIgnoreMatcher(bundleRoot, s.parseOpts); mErr == nil {
-			ignoreMatcher = m
-		}
-	}
-
-	return filepath.Walk(rootDir, func(p string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return nil
-		}
-		if p != s.bundlePath && (strings.HasPrefix(info.Name(), ".") || info.Name() == "node_modules") {
-			return filepath.SkipDir
-		}
-		if s.isInsideOutput(p) {
-			return filepath.SkipDir
-		}
-		if ignoreMatcher != nil && p != s.bundlePath {
-			if relPath, relErr := filepath.Rel(s.bundlePath, p); relErr == nil && relPath != "." {
-				if ignoreMatcher.Match(relPath, true) {
-					return filepath.SkipDir
-				}
-				_ = ignoreMatcher.LoadDir(relPath)
-			}
-		}
-		return watcher.Add(p)
-	})
+	return err
 }
 
 func (s *PreviewServer) isInsideOutput(p string) bool {
