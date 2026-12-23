@@ -98,6 +98,21 @@ func normalizeSlashPath(p string) string {
 	return filepath.ToSlash(strings.ReplaceAll(p, "\\", "/"))
 }
 
+func formatLintIssueText(issue validator.Issue) string {
+	severityPrefix := "[WARN] "
+	if issue.Severity == validator.SeverityError {
+		severityPrefix = "[ERROR]"
+	}
+	line := issue.Line
+	if line <= 0 {
+		line = 1
+	}
+	if issue.RuleID != "" {
+		return fmt.Sprintf("  %s %s:%d: %s [%s]", severityPrefix, issue.Path, line, issue.Message, issue.RuleID)
+	}
+	return fmt.Sprintf("  %s %s:%d: %s", severityPrefix, issue.Path, line, issue.Message)
+}
+
 func buildSARIFLog(issues []validator.Issue) sarifLog {
 	ruleSet := make(map[string]struct{})
 	results := make([]sarifResult, 0, len(issues))
@@ -365,11 +380,7 @@ func RunLint(args []string) error {
 		fmt.Println(string(encoded))
 	default:
 		for _, issue := range issues {
-			severityPrefix := "[WARN] "
-			if issue.Severity == validator.SeverityError {
-				severityPrefix = "[ERROR]"
-			}
-			fmt.Printf("  %s %s: %s\n", severityPrefix, issue.Path, issue.Message)
+			fmt.Println(formatLintIssueText(issue))
 		}
 
 		fmt.Println()

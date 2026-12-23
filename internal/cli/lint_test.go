@@ -380,3 +380,58 @@ func TestRunLint_MigrateV03WithJSONRoutesNoticesToStderr(t *testing.T) {
 		t.Errorf("expected migration notice on stderr, got %q", stderr)
 	}
 }
+
+func TestRunLint_FormatText_LineNumbersAndRuleIDs(t *testing.T) {
+	tmp := t.TempDir()
+	concept := strings.Join([]string{
+		"---",
+		"type: Metric",
+		"title: MRR",
+		"---",
+		"",
+		"# MRR",
+		"See [Missing](missing.md).",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(tmp, "mrr.md"), []byte(concept), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stdout, _, err := captureLintOutput(t, []string{tmp})
+	if err != nil {
+		t.Fatalf("expected nil error without --strict, got %v", err)
+	}
+
+	for _, want := range []string{
+		"mrr.md:1:",
+		"[missing-description]",
+		"mrr.md:7:",
+		"[broken-link]",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("expected default text output to contain %q, got:\n%s", want, stdout)
+		}
+	}
+
+	// Edge cases: clamp Line <= 0 to 1 and omit rule tag when RuleID is empty.
+	clamped := formatLintIssueText(validator.Issue{
+		Path:     "mrr.md",
+		Line:     0,
+		RuleID:   validator.RuleMissingDescription,
+		Severity: validator.SeverityWarning,
+		Message:  "missing description",
+	})
+	if clamped != "  [WARN]  mrr.md:1: missing description [missing-description]" {
+		t.Errorf("unexpected clamped text format: %q", clamped)
+	}
+
+	noRule := formatLintIssueText(validator.Issue{
+		Path:     "mrr.md",
+		Line:     -3,
+		RuleID:   "",
+		Severity: validator.SeverityError,
+		Message:  "parse error",
+	})
+	if noRule != "  [ERROR] mrr.md:1: parse error" {
+		t.Errorf("unexpected empty-rule text format: %q", noRule)
+	}
+}

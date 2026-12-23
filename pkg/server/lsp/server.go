@@ -405,21 +405,7 @@ func (s *Server) parseAndValidate(context *glsp.Context, uri string, content str
 
 	var diagnostics []protocol.Diagnostic
 	for _, issue := range issues {
-		severity := protocol.DiagnosticSeverityError
-		if issue.Severity == validator.SeverityWarning {
-			severity = protocol.DiagnosticSeverityWarning
-		}
-		var line protocol.UInteger = 0
-		diagnostic := protocol.Diagnostic{
-			Range: protocol.Range{
-				Start: protocol.Position{Line: line, Character: 0},
-				End:   protocol.Position{Line: line, Character: 100},
-			},
-			Severity: &severity,
-			Source:   func(s string) *string { return &s }("okf"),
-			Message:  issue.Message,
-		}
-		diagnostics = append(diagnostics, diagnostic)
+		diagnostics = append(diagnostics, issueToDiagnostic(issue))
 	}
 
 	if diagnostics == nil {
@@ -441,6 +427,31 @@ func (s *Server) parseAndValidate(context *glsp.Context, uri string, content str
 	}
 
 	return nil
+}
+
+func issueToDiagnostic(issue validator.Issue) protocol.Diagnostic {
+	severity := protocol.DiagnosticSeverityError
+	if issue.Severity == validator.SeverityWarning {
+		severity = protocol.DiagnosticSeverityWarning
+	}
+	var line protocol.UInteger
+	if issue.Line > 0 {
+		line = protocol.UInteger(issue.Line - 1)
+	}
+	var code *protocol.IntegerOrString
+	if issue.RuleID != "" {
+		code = &protocol.IntegerOrString{Value: issue.RuleID}
+	}
+	return protocol.Diagnostic{
+		Range: protocol.Range{
+			Start: protocol.Position{Line: line, Character: 0},
+			End:   protocol.Position{Line: line, Character: 100},
+		},
+		Severity: &severity,
+		Code:     code,
+		Source:   func(s string) *string { return &s }("okf"),
+		Message:  issue.Message,
+	}
 }
 
 func (s *Server) bumpGenerationLocked(uri string) uint64 {
