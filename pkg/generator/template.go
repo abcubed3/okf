@@ -73,9 +73,26 @@ const HTMLTemplate = `<!DOCTYPE html>
         button.log-btn:focus-visible,
         button.close-log:focus-visible,
         #detail-backlinks a:focus-visible,
-        .markdown-body pre:focus-visible {
+        .markdown-body pre:focus-visible,
+        #graph:focus-visible {
             outline: var(--focus-ring-width) solid var(--focus-ring-color);
             outline-offset: var(--focus-ring-offset);
+        }
+
+        #graph:focus-visible {
+            outline-offset: -2px;
+        }
+
+        .sr-only {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
         }
 
         /* ── Header ─────────────────────────────────────────────── */
@@ -874,8 +891,9 @@ const HTMLTemplate = `<!DOCTYPE html>
     <main class="main">
 
         <!-- Graph canvas -->
-        <div id="graph" role="region" aria-label="Concept relationship graph">
-            <div class="graph-hint" id="graph-hint">Click a node to view details</div>
+        <div id="graph" role="region" aria-label="Concept relationship graph" tabindex="0" aria-describedby="graph-hint">
+            <div class="graph-hint" id="graph-hint">Click a node or use Arrow keys and Enter to inspect</div>
+            <div id="graph-status" class="sr-only" aria-live="polite" aria-atomic="true"></div>
         </div>
 
         <!-- Detail panel -->
@@ -1143,11 +1161,13 @@ links.forEach(function(lnk) {
 /* ═══════════════════════════════════════════════════════════════
    App State
 ═══════════════════════════════════════════════════════════════ */
-let cy            = null;
-let activeId      = null;
-let darkMode      = false;
-let filterType    = '';
-let searchQuery   = '';
+let cy                 = null;
+let activeId           = null;
+let kbFocusedId        = null;
+let graphKeyboardBound = false;
+let darkMode           = false;
+let filterType         = '';
+let searchQuery        = '';
 
 /* ═══════════════════════════════════════════════════════════════
    Title
@@ -1227,9 +1247,10 @@ function buildElements(fType, sQuery) {
 }
 
 function graphStyle() {
-    var fontColor = darkMode ? '#f1f5f9' : '#0f172a';
-    var edgeColor = darkMode ? '#475569' : '#cbd5e1';
-    var bgColor   = darkMode ? '#1e293b' : '#ffffff';
+    var fontColor  = darkMode ? '#f1f5f9' : '#0f172a';
+    var edgeColor  = darkMode ? '#475569' : '#cbd5e1';
+    var bgColor    = darkMode ? '#1e293b' : '#ffffff';
+    var focusColor = darkMode ? '#60a5fa' : '#2563eb';
     return [
         {
             selector: 'node',
@@ -1262,6 +1283,18 @@ function graphStyle() {
             style: { 'opacity': 0.2 }
         },
         {
+            selector: 'node.kb-focused',
+            style: {
+                'border-color':     focusColor,
+                'border-width':     4,
+                'underlay-color':   focusColor,
+                'underlay-padding': 6,
+                'underlay-opacity': darkMode ? 0.35 : 0.25,
+                'underlay-shape':   'ellipse',
+                'opacity':          1,
+            }
+        },
+        {
             selector: 'edge',
             style: {
                 'width':              1.5,
@@ -1279,9 +1312,50 @@ function graphStyle() {
     ];
 }
 
+function announceGraphStatus(message) {
+    var statusEl = document.getElementById('graph-status');
+    if (statusEl) {
+        statusEl.textContent = message || '';
+    }
+}
+
+function getSortedGraphNodes() {
+    if (!cy) return [];
+    return cy.nodes().toArray().sort(function(a, b) {
+        var la = String(a.data('label') || a.id());
+        var lb = String(b.data('label') || b.id());
+        var cmp = la.localeCompare(lb);
+        return cmp !== 0 ? cmp : String(a.id()).localeCompare(String(b.id()));
+    });
+}
+
+function clearGraphFocus() {
+    if (cy) {
+        cy.nodes().removeClass('kb-focused');
+    }
+}
+
+function focusGraphNode(node, idx, total) {
+    if (!cy || !node || !node.length) return;
+    kbFocusedId = node.id();
+    cy.nodes().removeClass('kb-focused');
+    node.addClass('kb-focused');
+
+    var bb = node.renderedBoundingBox({ includeLabels: true });
+    var margin = 20;
+    if (bb.x1 < margin || bb.y1 < margin || bb.x2 > cy.width() - margin || bb.y2 > cy.height() - margin) {
+        cy.center(node);
+    }
+
+    var title = node.data('label') || node.id();
+    var type  = node.data('type') || 'Concept';
+    announceGraphStatus(title + ' (' + type + '), ' + (idx + 1) + ' of ' + total);
+}
+
 function initGraph() {
+    var graphEl = document.getElementById('graph');
     cy = cytoscape({
-        container: document.getElementById('graph'),
+        container: graphEl,
         elements:  buildElements(filterType, searchQuery),
         style:     graphStyle(),
         layout:    { name: 'cose', animate: false, padding: 40, randomize: false },
@@ -1292,6 +1366,11 @@ function initGraph() {
     // Click node → load detail
     cy.on('tap', 'node', function(evt) {
         var id = evt.target.data('id');
+        kbFocusedId = id;
+        if (document.activeElement === graphEl) {
+            cy.nodes().removeClass('kb-focused');
+            evt.target.addClass('kb-focused');
+        }
         loadDetail(id);
         highlightNode(id);
     });
@@ -1303,6 +1382,115 @@ function initGraph() {
             cy.elements().unselect();
         }
     });
+
+    if (!graphKeyboardBound && graphEl) {
+        graphKeyboardBound = true;
+
+        graphEl.addEventListener('keydown', function(e) {
+            if (!cy || e.ctrlKey || e.metaKey || e.altKey) return;
+
+            var key = e.key;
+            var isNavKey = (
+                key === 'ArrowRight' || key === 'ArrowDown' ||
+                key === 'ArrowLeft'  || key === 'ArrowUp'   ||
+                key === 'Home'       || key === 'End'
+            );
+            var isActivateKey = (key === 'Enter' || key === ' ');
+
+            if (isNavKey || isActivateKey) {
+                e.preventDefault();
+                var nodes = getSortedGraphNodes();
+                if (nodes.length === 0) {
+                    kbFocusedId = null;
+                    announceGraphStatus('No concepts in graph');
+                    return;
+                }
+
+                var curIdx = -1;
+                if (kbFocusedId) {
+                    for (var i = 0; i < nodes.length; i++) {
+                        if (nodes[i].id() === kbFocusedId) {
+                            curIdx = i;
+                            break;
+                        }
+                    }
+                }
+
+                if (isNavKey) {
+                    var nextIdx = 0;
+                    if (key === 'ArrowRight' || key === 'ArrowDown') {
+                        nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % nodes.length;
+                    } else if (key === 'ArrowLeft' || key === 'ArrowUp') {
+                        nextIdx = curIdx < 0 ? nodes.length - 1 : (curIdx - 1 + nodes.length) % nodes.length;
+                    } else if (key === 'Home') {
+                        nextIdx = 0;
+                    } else if (key === 'End') {
+                        nextIdx = nodes.length - 1;
+                    }
+                    focusGraphNode(nodes[nextIdx], nextIdx, nodes.length);
+                    return;
+                }
+
+                if (isActivateKey) {
+                    e.stopPropagation();
+                    var targetIdx = curIdx >= 0 ? curIdx : 0;
+                    var targetNode = nodes[targetIdx];
+                    kbFocusedId = targetNode.id();
+                    cy.nodes().removeClass('kb-focused');
+                    targetNode.addClass('kb-focused');
+                    loadDetail(kbFocusedId);
+                    highlightNode(kbFocusedId);
+                    var title = targetNode.data('label') || kbFocusedId;
+                    var type  = targetNode.data('type') || 'Concept';
+                    announceGraphStatus('Opened ' + title + ' (' + type + ')');
+                    return;
+                }
+            }
+
+            if (key === 'Escape') {
+                e.preventDefault();
+                cy.elements().removeClass('faded');
+                cy.elements().unselect();
+                announceGraphStatus('Selection cleared');
+                return;
+            }
+
+            if (key === '+' || key === '=') {
+                e.preventDefault();
+                var zoomIn = Math.min(cy.maxZoom(), cy.zoom() * 1.2);
+                cy.zoom({ level: zoomIn, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+                announceGraphStatus('Zoomed in to ' + Math.round(cy.zoom() * 100) + '%');
+                return;
+            }
+
+            if (key === '-' || key === '_') {
+                e.preventDefault();
+                var zoomOut = Math.max(cy.minZoom(), cy.zoom() / 1.2);
+                cy.zoom({ level: zoomOut, renderedPosition: { x: cy.width() / 2, y: cy.height() / 2 } });
+                announceGraphStatus('Zoomed out to ' + Math.round(cy.zoom() * 100) + '%');
+                return;
+            }
+
+            if (key === '0') {
+                e.preventDefault();
+                cy.fit(undefined, 40);
+                announceGraphStatus('Graph view reset');
+            }
+        });
+
+        graphEl.addEventListener('focus', function() {
+            if (!cy || !kbFocusedId) return;
+            var node = cy.getElementById(kbFocusedId);
+            if (node && node.length) {
+                cy.nodes().removeClass('kb-focused');
+                node.addClass('kb-focused');
+            }
+        });
+
+        graphEl.addEventListener('blur', function() {
+            clearGraphFocus();
+        });
+    }
 }
 
 function highlightNode(id) {
@@ -1324,11 +1512,51 @@ function runLayout(layoutName) {
 
 function refreshGraph() {
     if (!cy) { initGraph(); return; }
+    var prevNodes = getSortedGraphNodes();
+    var prevIdx = -1;
+    if (kbFocusedId) {
+        for (var i = 0; i < prevNodes.length; i++) {
+            if (prevNodes[i].id() === kbFocusedId) {
+                prevIdx = i;
+                break;
+            }
+        }
+    }
+
     cy.elements().remove();
     cy.add(buildElements(filterType, searchQuery));
     cy.style(graphStyle());
     var name = document.getElementById('layout-select').value;
     cy.layout({ name: name, animate: false, padding: 40 }).run();
+
+    var nodes = getSortedGraphNodes();
+    var graphEl = document.getElementById('graph');
+    if (nodes.length === 0) {
+        kbFocusedId = null;
+        if (document.activeElement === graphEl) {
+            announceGraphStatus('No concepts in graph');
+        }
+        return;
+    }
+
+    if (kbFocusedId) {
+        var stillExists = cy.getElementById(kbFocusedId);
+        if (!stillExists || !stillExists.length) {
+            if (prevIdx >= 0) {
+                var clampedIdx = Math.min(prevIdx, nodes.length - 1);
+                kbFocusedId = nodes[clampedIdx].id();
+            } else {
+                kbFocusedId = null;
+            }
+        }
+        if (kbFocusedId && document.activeElement === graphEl) {
+            var focusedNode = cy.getElementById(kbFocusedId);
+            if (focusedNode && focusedNode.length) {
+                cy.nodes().removeClass('kb-focused');
+                focusedNode.addClass('kb-focused');
+            }
+        }
+    }
 }
 
 /* ═══════════════════════════════════════════════════════════════
