@@ -91,6 +91,16 @@ func RunMerge(args []string) error {
 	sourcePath := positional[0]
 	targetPath := positional[1]
 
+	outPath := *output
+	if outPath == "" {
+		if parser.IsGitURL(sourcePath) {
+			return fmt.Errorf("cannot write merged bundle directly to remote Git URL %q (specify a local directory with --output)", sourcePath)
+		}
+		outPath = sourcePath
+	} else if parser.IsGitURL(outPath) {
+		return fmt.Errorf("--output cannot write directly to remote Git URL %q (specify a local directory)", outPath)
+	}
+
 	localSource, cleanupSource, err := parser.ResolvePath(sourcePath)
 	if err != nil {
 		return fmt.Errorf("failed to resolve source bundle path %q: %w", sourcePath, err)
@@ -129,21 +139,7 @@ func RunMerge(args []string) error {
 		return fmt.Errorf("error merging bundles: %w", err)
 	}
 
-	outPath := *output
-	if outPath == "" {
-		if parser.IsGitURL(sourcePath) {
-			fmt.Println("Warning: The source bundle is a remote Git URL and no --output was specified. Merged output will not be saved locally.")
-		}
-		outPath = sourcePath
-	}
-
-	localOut, cleanupOut, err := parser.ResolvePath(outPath)
-	if err != nil {
-		return fmt.Errorf("error resolving output path: %w", err)
-	}
-	defer cleanupOut()
-
-	absOut, err := filepath.Abs(localOut)
+	absOut, err := filepath.Abs(outPath)
 	if err != nil {
 		return fmt.Errorf("failed to resolve absolute output path: %w", err)
 	}
