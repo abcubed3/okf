@@ -26,6 +26,14 @@ type NotionConnector struct {
 	config *NotionConfig
 	client *rateLimitedClient
 	sdk    *notionapi.Client
+	now    func() time.Time
+}
+
+func (c *NotionConnector) nowUTC() time.Time {
+	if c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func NewNotionConnector(state *StateManager) *NotionConnector {
@@ -138,7 +146,13 @@ func (c *NotionConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 		return nil, err
 	}
 
-	var pulled []*bundle.Concept
+	type pulledItem struct {
+		concept   *bundle.Concept
+		conceptID string
+		pageID    string
+		rev       string
+	}
+	var items []pulledItem
 	for _, p := range pages {
 		conceptID := p.ConceptID
 		if conceptID == "" {
@@ -153,19 +167,28 @@ func (c *NotionConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 
 		rawDoc, err := c.fetchPageMarkdown(ctx, p.ID)
 		if err != nil {
-			log.Printf("[notion] Failed to fetch blocks for %s (%s): %v", conceptID, p.ID, err)
-			continue
+			return nil, fmt.Errorf("notion failed to fetch blocks for %s (%s): %w", conceptID, p.ID, err)
 		}
 		concept, _, parseErr := ParseConceptEnvelope(conceptID, "", rawDoc)
 		if parseErr != nil {
 			log.Printf("[notion] Quarantine %s (%s): malformed okf-frontmatter YAML: %v", conceptID, p.ID, parseErr)
 			continue
 		}
-		c.state.SetExternalID(conceptID, c.Name(), p.ID)
-		if p.LastEditedTime != "" {
-			c.state.SetRemoteRevision(conceptID, c.Name(), p.LastEditedTime)
+		items = append(items, pulledItem{
+			concept:   concept,
+			conceptID: conceptID,
+			pageID:    p.ID,
+			rev:       p.LastEditedTime,
+		})
+	}
+
+	pulled := make([]*bundle.Concept, 0, len(items))
+	for _, item := range items {
+		c.state.SetExternalID(item.conceptID, c.Name(), item.pageID)
+		if item.rev != "" {
+			c.state.SetRemoteRevision(item.conceptID, c.Name(), item.rev)
 		}
-		pulled = append(pulled, concept)
+		pulled = append(pulled, item.concept)
 	}
 	return pulled, nil
 }
@@ -455,12 +478,7 @@ func (c *NotionConnector) listBlocks(ctx context.Context, blockID string) ([]not
 }
 
 func (c *NotionConnector) listPages(ctx context.Context) ([]notionPageMeta, error) {
-	var cutoff time.Time
-	if c.state != nil {
-		if lastSync := c.state.GetLastSync(); !lastSync.IsZero() {
-			cutoff = lastSync.UTC().Add(-incrementalSyncSkewBuffer)
-		}
-	}
+	cutoff := incrementalCutoff(c.state, c.Name(), c.nowUTC())
 	parentID := ""
 	if c.config != nil {
 		parentID = strings.TrimSpace(c.config.ParentID)

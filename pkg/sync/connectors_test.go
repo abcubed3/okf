@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -26,6 +27,8 @@ import (
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/jomei/notionapi"
+	"google.golang.org/api/drive/v3"
+	"google.golang.org/api/option"
 )
 
 type syncRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -1017,7 +1020,7 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 			totalReqs.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			cql := r.URL.Query().Get("cql")
-			if strings.Contains(cql, `lastModified >= "2026-11-14 11:58"`) {
+			if strings.Contains(cql, `lastModified >= now("-`) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"results": []map[string]any{},
 					"_links":  map[string]any{},
@@ -1100,7 +1103,7 @@ func TestPull500UnchangedLatencyAt5ReqPerSec(t *testing.T) {
 				NextPageToken string `json:"nextPageToken"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&reqBody)
-			if strings.Contains(reqBody.JQL, `updated >= "2026-11-14 11:58"`) {
+			if strings.Contains(reqBody.JQL, `updated >= "-`) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"issues":        []map[string]any{},
 					"nextPageToken": "",
@@ -1286,10 +1289,11 @@ func TestConfluencePullLastSyncCutoff(t *testing.T) {
 		}
 	})
 
-	t.Run("NonZeroLastSyncAppendsUTCCutoffAndSkipsUnchangedOverlap", func(t *testing.T) {
+	t.Run("NonZeroLastSyncAppendsRelativeCutoffAndSkipsUnchangedOverlap", func(t *testing.T) {
 		sm := NewStateManager(t.TempDir())
-		// 10:00:30 PST (-08:00) == 18:00:30 UTC -> minus 2m == 17:58:30 UTC -> "2026-11-14 17:58"
-		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 30, 0, time.FixedZone("PST", -8*3600)))
+		// 10:00:30 PST (-08:00) == 18:00:30 UTC; now = 18:05:00 UTC -> cutoff = 17:58:30 UTC -> elapsed = 6m30s -> 7m
+		fixedNow := time.Date(2026, 11, 14, 18, 5, 0, 0, time.UTC)
+		sm.UpdateConnectorLastSync("confluence", time.Date(2026, 11, 14, 10, 0, 30, 0, time.FixedZone("PST", -8*3600)))
 		sm.SetExternalID("concepts/overlap", "confluence", "page-overlap")
 		sm.SetRemoteRevision("concepts/overlap", "confluence", "1")
 		sm.SetExternalID("concepts/updated", "confluence", "page-updated")
@@ -1320,6 +1324,7 @@ func TestConfluencePullLastSyncCutoff(t *testing.T) {
 		defer server.Close()
 
 		cc := NewConfluenceConnector(sm)
+		cc.now = func() time.Time { return fixedNow }
 		cc.client = newRateLimitedClient(server.Client(), 0)
 		cfg := &Config{}
 		cfg.Connectors.Confluence = &ConfluenceConfig{
@@ -1334,7 +1339,7 @@ func TestConfluencePullLastSyncCutoff(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Pull failed: %v", err)
 		}
-		wantCQL := `space = "ENG" AND type = "page" AND lastModified >= "2026-11-14 17:58"`
+		wantCQL := `space = "ENG" AND type = "page" AND lastModified >= now("-7m")`
 		if gotCQL != wantCQL {
 			t.Errorf("expected CQL %q, got %q", wantCQL, gotCQL)
 		}
@@ -1345,7 +1350,8 @@ func TestConfluencePullLastSyncCutoff(t *testing.T) {
 }
 
 func TestJiraBuildPullJQL(t *testing.T) {
-	cutoff := time.Date(2026, 11, 14, 9, 58, 0, 0, time.UTC)
+	now := time.Date(2026, 11, 14, 10, 5, 0, 0, time.UTC)
+	cutoff := time.Date(2026, 11, 14, 9, 58, 0, 0, time.UTC) // 7m before now
 
 	tests := []struct {
 		name         string
@@ -1365,56 +1371,77 @@ func TestJiraBuildPullJQL(t *testing.T) {
 			name:         "default project with cutoff",
 			projectKey:   "ENG",
 			cutoff:       cutoff,
-			wantJQL:      `project = "ENG" AND updated >= "2026-11-14 09:58" ORDER BY updated DESC`,
+			wantJQL:      `project = "ENG" AND updated >= "-7m" ORDER BY updated DESC`,
 			wantSortDesc: true,
 		},
 		{
 			name:         "custom OR without ORDER BY",
 			customJQL:    `project = "ENG" OR project = "OPS"`,
 			cutoff:       cutoff,
-			wantJQL:      `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58"`,
+			wantJQL:      `(project = "ENG" OR project = "OPS") AND updated >= "-7m"`,
 			wantSortDesc: false,
 		},
 		{
 			name:         "custom OR with ORDER BY priority",
 			customJQL:    `project = "ENG" OR project = "OPS" ORDER BY priority ASC`,
 			cutoff:       cutoff,
-			wantJQL:      `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58" ORDER BY priority ASC`,
+			wantJQL:      `(project = "ENG" OR project = "OPS") AND updated >= "-7m" ORDER BY priority ASC`,
 			wantSortDesc: false,
 		},
 		{
 			name:         "custom lowercase order by updated desc",
 			customJQL:    `project = "ENG" OR labels = "okf" order by updated desc`,
 			cutoff:       cutoff,
-			wantJQL:      `(project = "ENG" OR labels = "okf") AND updated >= "2026-11-14 09:58" order by updated desc`,
+			wantJQL:      `(project = "ENG" OR labels = "okf") AND updated >= "-7m" order by updated desc`,
 			wantSortDesc: true,
 		},
 		{
 			name:         "custom existing updated filter with multi-key ORDER BY",
 			customJQL:    `project = "ENG" AND updated >= -7d ORDER BY updated DESC, key ASC`,
 			cutoff:       cutoff,
-			wantJQL:      `(project = "ENG" AND updated >= -7d) AND updated >= "2026-11-14 09:58" ORDER BY updated DESC, key ASC`,
+			wantJQL:      `(project = "ENG" AND updated >= -7d) AND updated >= "-7m" ORDER BY updated DESC, key ASC`,
 			wantSortDesc: true,
 		},
 		{
 			name:         "ORDER BY inside quoted string is not split",
 			customJQL:    `project = "ENG" AND summary ~ "ORDER BY test"`,
 			cutoff:       cutoff,
-			wantJQL:      `(project = "ENG" AND summary ~ "ORDER BY test") AND updated >= "2026-11-14 09:58"`,
+			wantJQL:      `(project = "ENG" AND summary ~ "ORDER BY test") AND updated >= "-7m"`,
 			wantSortDesc: false,
 		},
 		{
 			name:         "ORDER BY only",
 			customJQL:    `ORDER BY updated DESC`,
 			cutoff:       cutoff,
-			wantJQL:      `updated >= "2026-11-14 09:58" ORDER BY updated DESC`,
+			wantJQL:      `updated >= "-7m" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "fractional minutes round up",
+			projectKey:   "ENG",
+			cutoff:       now.Add(-6*time.Minute - 1*time.Second),
+			wantJQL:      `project = "ENG" AND updated >= "-7m" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "short elapsed clamps to incrementalSyncSkewBuffer",
+			projectKey:   "ENG",
+			cutoff:       now.Add(-30 * time.Second),
+			wantJQL:      `project = "ENG" AND updated >= "-2m" ORDER BY updated DESC`,
+			wantSortDesc: true,
+		},
+		{
+			name:         "future cutoff omits incremental filter",
+			projectKey:   "ENG",
+			cutoff:       now.Add(5 * time.Minute),
+			wantJQL:      `project = "ENG" ORDER BY updated DESC`,
 			wantSortDesc: true,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			gotJQL, gotSort := buildJiraPullJQL(tc.projectKey, tc.customJQL, tc.cutoff)
+			gotJQL, gotSort := buildJiraPullJQL(tc.projectKey, tc.customJQL, tc.cutoff, now)
 			if gotJQL != tc.wantJQL {
 				t.Errorf("JQL mismatch:\n got: %q\nwant: %q", gotJQL, tc.wantJQL)
 			}
@@ -1428,7 +1455,8 @@ func TestJiraBuildPullJQL(t *testing.T) {
 func TestJiraPullLastSyncCutoffAndEarlyExit(t *testing.T) {
 	t.Run("DefaultJQLInjectsCutoffAndStopsOnOlderIssue", func(t *testing.T) {
 		sm := NewStateManager(t.TempDir())
-		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
+		fixedNow := time.Date(2026, 11, 14, 10, 5, 0, 0, time.UTC)
+		sm.UpdateConnectorLastSync("jira", time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
 		sm.SetExternalID("concepts/new", "jira", "ENG-1")
 		sm.SetRemoteRevision("concepts/new", "jira", "2026-11-14T09:00:00Z")
 		sm.SetExternalID("concepts/overlap", "jira", "ENG-2")
@@ -1479,6 +1507,7 @@ func TestJiraPullLastSyncCutoffAndEarlyExit(t *testing.T) {
 		defer server.Close()
 
 		jc := NewJiraConnector(sm)
+		jc.now = func() time.Time { return fixedNow }
 		jc.client = newRateLimitedClient(server.Client(), 0)
 		cfg := &Config{}
 		cfg.Connectors.Jira = &JiraConfig{
@@ -1494,7 +1523,7 @@ func TestJiraPullLastSyncCutoffAndEarlyExit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Pull failed: %v", err)
 		}
-		wantJQL := `project = "ENG" AND updated >= "2026-11-14 09:58" ORDER BY updated DESC`
+		wantJQL := `project = "ENG" AND updated >= "-7m" ORDER BY updated DESC`
 		if gotJQL != wantJQL {
 			t.Errorf("expected JQL %q, got %q", wantJQL, gotJQL)
 		}
@@ -1508,7 +1537,8 @@ func TestJiraPullLastSyncCutoffAndEarlyExit(t *testing.T) {
 
 	t.Run("CustomJQLWithORAndOrderBy", func(t *testing.T) {
 		sm := NewStateManager(t.TempDir())
-		sm.UpdateLastSync(time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
+		fixedNow := time.Date(2026, 11, 14, 10, 5, 0, 0, time.UTC)
+		sm.UpdateConnectorLastSync("jira", time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC))
 
 		var gotJQL string
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1523,6 +1553,7 @@ func TestJiraPullLastSyncCutoffAndEarlyExit(t *testing.T) {
 		defer server.Close()
 
 		jc := NewJiraConnector(sm)
+		jc.now = func() time.Time { return fixedNow }
 		jc.client = newRateLimitedClient(server.Client(), 0)
 		cfg := &Config{}
 		cfg.Connectors.Jira = &JiraConfig{
@@ -1536,7 +1567,7 @@ func TestJiraPullLastSyncCutoffAndEarlyExit(t *testing.T) {
 		if _, err := jc.Pull(context.Background()); err != nil {
 			t.Fatalf("Pull failed: %v", err)
 		}
-		wantJQL := `(project = "ENG" OR project = "OPS") AND updated >= "2026-11-14 09:58" ORDER BY priority ASC`
+		wantJQL := `(project = "ENG" OR project = "OPS") AND updated >= "-7m" ORDER BY priority ASC`
 		if gotJQL != wantJQL {
 			t.Errorf("expected JQL %q, got %q", wantJQL, gotJQL)
 		}
@@ -2747,6 +2778,504 @@ func TestNotionUpdatePageEdgeCases(t *testing.T) {
 		}
 		if rev != pageRev {
 			t.Errorf("expected revision %q from Page.Get fallback, got %q", pageRev, rev)
+		}
+	})
+}
+
+func newTestGoogleDriveConnector(t *testing.T, sm *StateManager, server *httptest.Server, folderID string) *GoogleDriveConnector {
+	t.Helper()
+	srv, err := drive.NewService(t.Context(), option.WithHTTPClient(server.Client()), option.WithEndpoint(server.URL))
+	if err != nil {
+		t.Fatalf("drive.NewService failed: %v", err)
+	}
+	return &GoogleDriveConnector{
+		state:  sm,
+		config: &GoogleDriveConfig{FolderID: folderID},
+		srv:    srv,
+	}
+}
+
+func TestAtlassianPullPSTProfileTimezoneSimulation(t *testing.T) {
+	pst := time.FixedZone("America/Los_Angeles", -8*3600)
+	// Server time: 18:05:00 UTC (10:05:00 PST). LastSync: 18:00:00 UTC (10:00:00 PST).
+	// Item edited at 18:03:00 UTC (10:03:00 PST).
+	// An unzoned UTC literal "2026-11-14 17:58" evaluated in PST would mean 2026-11-15T01:58:00Z,
+	// dropping the 18:03:00Z edit. Relative durations evaluate against server UTC time and return it.
+	serverNow := time.Date(2026, 11, 14, 18, 5, 0, 0, time.UTC)
+	lastSync := time.Date(2026, 11, 14, 18, 0, 0, 0, time.UTC)
+	editedAt := time.Date(2026, 11, 14, 18, 3, 0, 0, time.UTC)
+
+	reJiraRel := regexp.MustCompile(`updated >= "-(\d+)m"`)
+	reJiraAbs := regexp.MustCompile(`updated >= "(\d{4}-\d{2}-\d{2} \d{2}:\d{2})"`)
+	reConfRel := regexp.MustCompile(`lastModified >= now\("-(\d+)m"\)`)
+	reConfAbs := regexp.MustCompile(`lastModified >= "(\d{4}-\d{2}-\d{2} \d{2}:\d{2})"`)
+
+	t.Run("JiraPullUnderPSTProfile", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateConnectorLastSync("jira", lastSync)
+		sm.SetExternalID("concepts/pst-jira", "jira", "ENG-99")
+		sm.SetRemoteRevision("concepts/pst-jira", "jira", "2026-11-14T17:00:00Z")
+
+		adf := testJiraADF(t, "PST Jira", "Edited in PST")
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var reqBody struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+
+			var serverCutoff time.Time
+			if m := reJiraRel.FindStringSubmatch(reqBody.JQL); m != nil {
+				mins, _ := strconv.Atoi(m[1])
+				serverCutoff = serverNow.Add(-time.Duration(mins) * time.Minute)
+			} else if m := reJiraAbs.FindStringSubmatch(reqBody.JQL); m != nil {
+				parsed, _ := time.ParseInLocation("2006-01-02 15:04", m[1], pst)
+				serverCutoff = parsed.UTC()
+			}
+
+			var issues []map[string]any
+			if serverCutoff.IsZero() || !editedAt.Before(serverCutoff) {
+				issues = append(issues, map[string]any{
+					"key": "ENG-99",
+					"fields": map[string]any{
+						"summary":     "PST Jira",
+						"updated":     editedAt.Format("2006-01-02T15:04:05.000+0000"),
+						"description": adf,
+					},
+				})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": issues})
+		}))
+		defer server.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.now = func() time.Time { return serverNow }
+		jc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{BaseURL: server.URL + "/rest/api/3", Token: "tok", ProjectKey: "ENG"}
+		if err := jc.Initialize(t.Context(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		pulled, err := jc.Pull(t.Context())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 1 || pulled[0].ID != "concepts/pst-jira" {
+			t.Fatalf("expected concepts/pst-jira under PST profile, got %+v", pulled)
+		}
+	})
+
+	t.Run("ConfluencePullUnderPSTProfile", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateConnectorLastSync("confluence", lastSync)
+		sm.SetExternalID("concepts/pst-conf", "confluence", "page-99")
+		sm.SetRemoteRevision("concepts/pst-conf", "confluence", "1")
+
+		html := testConfluenceStorageHTML(t, "PST Conf", "Edited in PST")
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cql := r.URL.Query().Get("cql")
+
+			var serverCutoff time.Time
+			if m := reConfRel.FindStringSubmatch(cql); m != nil {
+				mins, _ := strconv.Atoi(m[1])
+				serverCutoff = serverNow.Add(-time.Duration(mins) * time.Minute)
+			} else if m := reConfAbs.FindStringSubmatch(cql); m != nil {
+				parsed, _ := time.ParseInLocation("2006-01-02 15:04", m[1], pst)
+				serverCutoff = parsed.UTC()
+			}
+
+			var results []map[string]any
+			if serverCutoff.IsZero() || !editedAt.Before(serverCutoff) {
+				results = append(results, map[string]any{
+					"id":      "page-99",
+					"type":    "page",
+					"version": map[string]any{"number": 2},
+					"body":    map[string]any{"storage": map[string]any{"value": html}},
+				})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+		}))
+		defer server.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.now = func() time.Time { return serverNow }
+		cc.client = newRateLimitedClient(server.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{BaseURL: server.URL + "/wiki/rest/api", Token: "tok", SpaceKey: "ENG"}
+		if err := cc.Initialize(t.Context(), cfg); err != nil {
+			t.Fatalf("Initialize failed: %v", err)
+		}
+
+		pulled, err := cc.Pull(t.Context())
+		if err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		if len(pulled) != 1 || pulled[0].ID != "concepts/pst-conf" {
+			t.Fatalf("expected concepts/pst-conf under PST profile, got %+v", pulled)
+		}
+	})
+}
+
+func TestNewConnectorBackfillAfterNotionSync(t *testing.T) {
+	dir := t.TempDir()
+	sm := NewStateManager(dir)
+
+	// Step 1: Complete a Notion sync first so global LastSync and ConnectorLastSync["notion"] are populated.
+	notionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"object":   "list",
+			"results":  []any{},
+			"has_more": false,
+		})
+	}))
+	defer notionSrv.Close()
+
+	nc := NewNotionConnector(sm)
+	nc.client = newRateLimitedClient(notionSrv.Client(), 0)
+	ncCfg := &Config{}
+	ncCfg.Connectors.Notion = &NotionConfig{BaseURL: notionSrv.URL + "/v1", Token: "tok", ParentID: "parent-1"}
+	if err := nc.Initialize(t.Context(), ncCfg); err != nil {
+		t.Fatalf("Notion Initialize failed: %v", err)
+	}
+
+	eng1 := &Engine{
+		bundlePath: dir,
+		config:     ncCfg,
+		state:      sm,
+		connectors: []Connector{nc},
+	}
+	if err := eng1.syncOnce(t.Context()); err != nil {
+		t.Fatalf("first syncOnce (Notion) failed: %v", err)
+	}
+	if sm.GetConnectorLastSync("notion").IsZero() || sm.GetLastSync().IsZero() {
+		t.Fatalf("expected Notion watermark and global LastSync to be set after first sync")
+	}
+
+	// Step 2: Enable Confluence and Google Drive on the same synced bundle.
+	var gotConfCQL string
+	confHTML := testConfluenceStorageHTML(t, "Legacy Conf Page", "Pre-existing Confluence body")
+	confSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotConfCQL = r.URL.Query().Get("cql")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"results": []map[string]any{
+				{
+					"id":      "conf-old-1",
+					"type":    "page",
+					"version": map[string]any{"number": 1},
+					"metadata": map[string]any{
+						"properties": map[string]any{
+							"okf_concept_id": map[string]any{"value": "concepts/preexisting-conf"},
+						},
+					},
+					"body": map[string]any{"storage": map[string]any{"value": confHTML}},
+				},
+			},
+		})
+	}))
+	defer confSrv.Close()
+
+	var gotGDriveQuery string
+	gdriveConcept := &bundle.Concept{
+		ID:          "concepts/preexisting-gdrive",
+		Frontmatter: bundle.Frontmatter{Type: "Metric", Title: "Legacy Drive Doc"},
+		Body:        "Pre-existing Drive body",
+	}
+	gdriveEnvelope, err := SerializeConceptEnvelope(gdriveConcept)
+	if err != nil {
+		t.Fatalf("SerializeConceptEnvelope failed: %v", err)
+	}
+	gdriveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/files":
+			gotGDriveQuery = r.URL.Query().Get("q")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"files": []map[string]any{
+					{
+						"id":           "gd-old-1",
+						"name":         "Legacy Drive Doc",
+						"modifiedTime": "2025-01-10T00:00:00Z",
+						"appProperties": map[string]string{
+							"okf_concept_id": "concepts/preexisting-gdrive",
+						},
+					},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/files/gd-old-1/export":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte(gdriveEnvelope))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gdriveSrv.Close()
+
+	cc := NewConfluenceConnector(sm)
+	cc.client = newRateLimitedClient(confSrv.Client(), 0)
+	multiCfg := &Config{}
+	multiCfg.Connectors.Notion = ncCfg.Connectors.Notion
+	multiCfg.Connectors.Confluence = &ConfluenceConfig{BaseURL: confSrv.URL + "/wiki/rest/api", Token: "tok", SpaceKey: "ENG"}
+	if err := cc.Initialize(t.Context(), multiCfg); err != nil {
+		t.Fatalf("Confluence Initialize failed: %v", err)
+	}
+	gd := newTestGoogleDriveConnector(t, sm, gdriveSrv, "folder-123")
+
+	eng2 := &Engine{
+		bundlePath: dir,
+		config:     multiCfg,
+		state:      sm,
+		connectors: []Connector{nc, cc, gd},
+	}
+	if err := eng2.syncOnce(t.Context()); err != nil {
+		t.Fatalf("second syncOnce failed: %v", err)
+	}
+
+	if strings.Contains(gotConfCQL, "lastModified") {
+		t.Errorf("expected newly enabled Confluence to omit lastModified filter, got %q", gotConfCQL)
+	}
+	if strings.Contains(gotGDriveQuery, "modifiedTime") {
+		t.Errorf("expected newly enabled Google Drive to omit modifiedTime filter, got %q", gotGDriveQuery)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "concepts", "preexisting-conf.md")); err != nil {
+		t.Errorf("expected pre-existing Confluence concept to be written locally: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "concepts", "preexisting-gdrive.md")); err != nil {
+		t.Errorf("expected pre-existing Google Drive concept to be written locally: %v", err)
+	}
+	if sm.GetConnectorLastSync("confluence").IsZero() {
+		t.Errorf("expected Confluence watermark to be set after successful backfill")
+	}
+	if sm.GetConnectorLastSync("google_drive").IsZero() {
+		t.Errorf("expected Google Drive watermark to be set after successful backfill")
+	}
+}
+
+func TestHTTP503RecoveryPreservesWatermark(t *testing.T) {
+	dir := t.TempDir()
+	sm := NewStateManager(dir)
+	initialTS := time.Now().UTC().Add(-10 * time.Minute)
+	sm.UpdateConnectorLastSync("notion", initialTS)
+	sm.UpdateConnectorLastSync("healthy", initialTS)
+
+	var failBlocks atomic.Bool
+	failBlocks.Store(true)
+	editedTS := time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339)
+
+	notionSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/search":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"results": []map[string]any{
+					{
+						"object":           "page",
+						"id":               "page-503",
+						"last_edited_time": editedTS,
+						"parent":           map[string]any{"type": "page_id", "page_id": "parent-1"},
+						"properties": map[string]any{
+							"okf_concept_id": map[string]any{
+								"type":      "rich_text",
+								"rich_text": []map[string]any{{"plain_text": "concepts/recovered"}},
+							},
+						},
+					},
+				},
+				"has_more": false,
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/blocks/page-503/children":
+			if failBlocks.Load() {
+				w.Header().Set("Retry-After", "0")
+				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"object":"list","results":[{"object":"block","id":"b1","type":"code","code":{"rich_text":[{"plain_text":"type: Metric\ntitle: Recovered\n"}]}},{"object":"block","id":"b2","type":"paragraph","paragraph":{"rich_text":[{"plain_text":"Recovered body"}]}}],"has_more":false}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer notionSrv.Close()
+
+	nc := NewNotionConnector(sm)
+	nc.client = newRateLimitedClient(notionSrv.Client(), 0)
+	cfg := &Config{}
+	cfg.Connectors.Notion = &NotionConfig{BaseURL: notionSrv.URL + "/v1", Token: "tok", ParentID: "parent-1"}
+	if err := nc.Initialize(t.Context(), cfg); err != nil {
+		t.Fatalf("Notion Initialize failed: %v", err)
+	}
+
+	healthy := &mockConnector{name: "healthy"}
+	eng := &Engine{
+		bundlePath: dir,
+		config:     cfg,
+		state:      sm,
+		connectors: []Connector{nc, healthy},
+	}
+
+	// Cycle 1: Notion block fetch returns 503; Notion watermark must stay at initialTS while healthy advances.
+	if err := eng.syncOnce(t.Context()); err != nil {
+		t.Fatalf("cycle 1 syncOnce failed: %v", err)
+	}
+	if got := sm.GetConnectorLastSync("notion"); !got.Equal(initialTS) {
+		t.Errorf("Notion watermark advanced after 503: got %v, want %v", got, initialTS)
+	}
+	if got := sm.GetConnectorLastSync("healthy"); !got.After(initialTS) {
+		t.Errorf("healthy connector watermark did not advance: got %v, initial %v", got, initialTS)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "concepts", "recovered.md")); !os.IsNotExist(err) {
+		t.Errorf("expected recovered.md not to exist after failed cycle 1")
+	}
+
+	// Cycle 2: Notion recovers; missed edit is pulled and Notion watermark advances.
+	failBlocks.Store(false)
+	if err := eng.syncOnce(t.Context()); err != nil {
+		t.Fatalf("cycle 2 syncOnce failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "concepts", "recovered.md")); err != nil {
+		t.Errorf("expected recovered.md to be written after recovery cycle: %v", err)
+	}
+	if got := sm.GetConnectorLastSync("notion"); !got.After(initialTS) {
+		t.Errorf("expected Notion watermark to advance after recovery, got %v", got)
+	}
+}
+
+func TestGoogleDrivePullSkewBufferAndDownloadError(t *testing.T) {
+	t.Run("AppliesSkewBufferAndUTCRFC3339", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		// 10:00:00 PST (-08:00) == 18:00:00 UTC -> minus 2m == 17:58:00 UTC
+		fixedNow := time.Date(2026, 11, 14, 18, 5, 0, 0, time.UTC)
+		sm.UpdateConnectorLastSync("google_drive", time.Date(2026, 11, 14, 10, 0, 0, 0, time.FixedZone("PST", -8*3600)))
+
+		var gotQuery string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotQuery = r.URL.Query().Get("q")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
+		}))
+		defer srv.Close()
+
+		gd := newTestGoogleDriveConnector(t, sm, srv, "folder-xyz")
+		gd.now = func() time.Time { return fixedNow }
+		if _, err := gd.Pull(t.Context()); err != nil {
+			t.Fatalf("Pull failed: %v", err)
+		}
+		wantQuery := "'folder-xyz' in parents and modifiedTime > '2026-11-14T17:58:00Z' and trashed = false"
+		if gotQuery != wantQuery {
+			t.Errorf("Google Drive query mismatch:\n got: %q\nwant: %q", gotQuery, wantQuery)
+		}
+	})
+
+	t.Run("ReturnsErrorOnExportFailure", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/files":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"files": []map[string]any{
+						{"id": "file-503", "name": "Broken", "modifiedTime": "2026-11-14T18:03:00Z"},
+					},
+				})
+			case r.Method == http.MethodGet && r.URL.Path == "/files/file-503/export":
+				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		gd := newTestGoogleDriveConnector(t, sm, srv, "folder-xyz")
+		if _, err := gd.Pull(t.Context()); err == nil {
+			t.Fatalf("expected GoogleDriveConnector.Pull to return an error on export failure")
+		}
+	})
+}
+
+func TestFutureClockSkewOmitsIncrementalFilter(t *testing.T) {
+	fixedNow := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
+	futureLastSync := fixedNow.Add(30 * time.Minute)
+
+	t.Run("Jira", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateConnectorLastSync("jira", futureLastSync)
+		var gotJQL string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var reqBody struct {
+				JQL string `json:"jql"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			gotJQL = reqBody.JQL
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"issues": []any{}})
+		}))
+		defer srv.Close()
+
+		jc := NewJiraConnector(sm)
+		jc.now = func() time.Time { return fixedNow }
+		jc.client = newRateLimitedClient(srv.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Jira = &JiraConfig{BaseURL: srv.URL + "/rest/api/3", Token: "tok", ProjectKey: "ENG"}
+		if err := jc.Initialize(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := jc.Pull(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(gotJQL, "updated >=") {
+			t.Errorf("expected future clock skew to omit updated filter, got %q", gotJQL)
+		}
+	})
+
+	t.Run("Confluence", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateConnectorLastSync("confluence", futureLastSync)
+		var gotCQL string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotCQL = r.URL.Query().Get("cql")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}})
+		}))
+		defer srv.Close()
+
+		cc := NewConfluenceConnector(sm)
+		cc.now = func() time.Time { return fixedNow }
+		cc.client = newRateLimitedClient(srv.Client(), 0)
+		cfg := &Config{}
+		cfg.Connectors.Confluence = &ConfluenceConfig{BaseURL: srv.URL + "/wiki/rest/api", Token: "tok", SpaceKey: "ENG"}
+		if err := cc.Initialize(t.Context(), cfg); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cc.Pull(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(gotCQL, "lastModified") {
+			t.Errorf("expected future clock skew to omit lastModified filter, got %q", gotCQL)
+		}
+	})
+
+	t.Run("GoogleDrive", func(t *testing.T) {
+		sm := NewStateManager(t.TempDir())
+		sm.UpdateConnectorLastSync("google_drive", futureLastSync)
+		var gotQuery string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotQuery = r.URL.Query().Get("q")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"files": []any{}})
+		}))
+		defer srv.Close()
+
+		gd := newTestGoogleDriveConnector(t, sm, srv, "folder-skew")
+		gd.now = func() time.Time { return fixedNow }
+		if _, err := gd.Pull(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(gotQuery, "modifiedTime") {
+			t.Errorf("expected future clock skew to omit modifiedTime filter, got %q", gotQuery)
 		}
 	})
 }

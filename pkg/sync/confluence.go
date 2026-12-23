@@ -19,11 +19,62 @@ import (
 
 const incrementalSyncSkewBuffer = 2 * time.Minute
 
+// incrementalCutoff returns the UTC cutoff timestamp (lastSync - incrementalSyncSkewBuffer)
+// for a connector, or a zero time.Time when the connector has never synced or local clock skew
+// places its watermark ahead of now.
+func incrementalCutoff(sm *StateManager, connectorName string, now time.Time) time.Time {
+	if sm == nil {
+		return time.Time{}
+	}
+	lastSync := sm.GetConnectorLastSync(connectorName)
+	if lastSync.IsZero() || lastSync.UTC().After(now.UTC()) {
+		return time.Time{}
+	}
+	return lastSync.UTC().Add(-incrementalSyncSkewBuffer)
+}
+
+// relativeLookbackMinutes computes the lookback window in whole minutes between cutoff and now,
+// rounding up with a minimum of incrementalSyncSkewBuffer. It returns (0, false) if cutoff is
+// zero or ahead of now (negative elapsed duration).
+func relativeLookbackMinutes(cutoff, now time.Time) (int64, bool) {
+	if cutoff.IsZero() {
+		return 0, false
+	}
+	elapsed := now.UTC().Sub(cutoff.UTC())
+	if elapsed < 0 {
+		return 0, false
+	}
+	if elapsed < incrementalSyncSkewBuffer {
+		elapsed = incrementalSyncSkewBuffer
+	}
+	mins := int64(elapsed / time.Minute)
+	if elapsed%time.Minute != 0 {
+		mins++
+	}
+	return mins, true
+}
+
+func buildConfluencePullCQL(spaceKey string, cutoff, now time.Time) string {
+	cql := fmt.Sprintf(`space = "%s" AND type = "page"`, spaceKey)
+	if mins, ok := relativeLookbackMinutes(cutoff, now); ok {
+		cql += fmt.Sprintf(` AND lastModified >= now("-%dm")`, mins)
+	}
+	return cql
+}
+
 type ConfluenceConnector struct {
 	state  *StateManager
 	config *ConfluenceConfig
 	client *rateLimitedClient
 	sdk    *confluence.Client
+	now    func() time.Time
+}
+
+func (c *ConfluenceConnector) nowUTC() time.Time {
+	if c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func NewConfluenceConnector(state *StateManager) *ConfluenceConnector {
@@ -133,13 +184,9 @@ func (c *ConfluenceConnector) Pull(ctx context.Context) ([]*bundle.Concept, erro
 	var pulled []*bundle.Concept
 	cursor := ""
 	const limit = 50
-	cql := fmt.Sprintf(`space = "%s" AND type = "page"`, c.config.SpaceKey)
-	if c.state != nil {
-		if lastSync := c.state.GetLastSync(); !lastSync.IsZero() {
-			cutoff := lastSync.UTC().Add(-incrementalSyncSkewBuffer)
-			cql += fmt.Sprintf(` AND lastModified >= "%s"`, cutoff.Format("2006-01-02 15:04"))
-		}
-	}
+	now := c.nowUTC()
+	cutoff := incrementalCutoff(c.state, c.Name(), now)
+	cql := buildConfluencePullCQL(c.config.SpaceKey, cutoff, now)
 	expand := []string{"body.storage", "version", "metadata.properties.okf_concept_id"}
 
 	for {

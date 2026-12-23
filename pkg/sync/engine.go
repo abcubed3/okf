@@ -230,12 +230,22 @@ func (e *Engine) syncOnce(ctx context.Context) error {
 		e.pushToConnector(ctx, c, localConcepts)
 	}
 
+	allPullsSucceeded := true
 	for _, c := range e.connectors {
-		e.pullFromConnector(ctx, c, parsedBundle)
+		pullStart := time.Now().UTC()
+		if err := e.pullFromConnector(ctx, c, parsedBundle); err != nil {
+			allPullsSucceeded = false
+			continue
+		}
+		if !e.dryRun {
+			e.state.UpdateConnectorLastSync(c.Name(), pullStart)
+		}
 	}
 
 	if !e.dryRun {
-		e.state.UpdateLastSync(time.Now().UTC())
+		if allPullsSucceeded {
+			e.state.UpdateLastSync(time.Now().UTC())
+		}
 		if err := e.state.Save(); err != nil {
 			log.Printf("Failed to save sync state: %v", err)
 		}
@@ -286,14 +296,14 @@ func (e *Engine) pushToConnector(ctx context.Context, c Connector, entries []con
 	log.Printf("[%s] Push complete. %d concept(s) updated.", c.Name(), len(toSync))
 }
 
-func (e *Engine) pullFromConnector(ctx context.Context, c Connector, localBundle *bundle.Bundle) {
+func (e *Engine) pullFromConnector(ctx context.Context, c Connector, localBundle *bundle.Bundle) error {
 	pulled, err := c.Pull(ctx)
 	if err != nil {
 		log.Printf("[%s] Failed to pull updates: %v", c.Name(), err)
-		return
+		return err
 	}
 	if len(pulled) == 0 {
-		return
+		return nil
 	}
 
 	writeBundle := bundle.NewBundle(e.bundlePath)
@@ -344,18 +354,18 @@ func (e *Engine) pullFromConnector(ctx context.Context, c Connector, localBundle
 
 	if len(writeBundle.Concepts) == 0 {
 		log.Printf("[%s] Pulled %d concept(s), all already up-to-date on disk.", c.Name(), len(pulled))
-		return
+		return nil
 	}
 
 	if e.dryRun {
 		log.Printf("[%s] [dry-run] Would write %d pulled concept(s) to disk.", c.Name(), len(writeBundle.Concepts))
-		return
+		return nil
 	}
 
 	log.Printf("[%s] Writing %d updated concept(s) to local bundle...", c.Name(), len(writeBundle.Concepts))
 	if err := bundle.WriteBundle(writeBundle, e.bundlePath); err != nil {
 		log.Printf("[%s] Failed to write pulled concepts: %v", c.Name(), err)
-		return
+		return err
 	}
 
 	for id, hash := range writeHashes {
@@ -363,4 +373,5 @@ func (e *Engine) pullFromConnector(ctx context.Context, c Connector, localBundle
 			e.state.SetLastPulledHashFor(id, c.Name(), hash)
 		}
 	}
+	return nil
 }

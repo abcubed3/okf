@@ -33,6 +33,14 @@ type GoogleDriveConnector struct {
 	config *GoogleDriveConfig
 	srv    *drive.Service
 	daemon bool
+	now    func() time.Time
+}
+
+func (c *GoogleDriveConnector) nowUTC() time.Time {
+	if c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func NewGoogleDriveConnector(state *StateManager) *GoogleDriveConnector {
@@ -191,16 +199,20 @@ func (c *GoogleDriveConnector) Pull(ctx context.Context) ([]*bundle.Concept, err
 	}
 	log.Printf("[google_drive] Pulling updates...")
 
-	lastSync := c.state.GetLastSync()
-	lastSyncStr := lastSync.Format(time.RFC3339)
-	if lastSync.IsZero() {
-		lastSyncStr = time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC).Format(time.RFC3339)
+	cutoff := incrementalCutoff(c.state, c.Name(), c.nowUTC())
+	query := fmt.Sprintf("'%s' in parents and trashed = false", c.config.FolderID)
+	if !cutoff.IsZero() {
+		query = fmt.Sprintf("'%s' in parents and modifiedTime > '%s' and trashed = false",
+			c.config.FolderID, cutoff.UTC().Format(time.RFC3339))
 	}
 
-	query := fmt.Sprintf("'%s' in parents and modifiedTime > '%s' and trashed = false",
-		c.config.FolderID, lastSyncStr)
-
-	var pulled []*bundle.Concept
+	type pulledItem struct {
+		concept   *bundle.Concept
+		conceptID string
+		fileID    string
+		rev       string
+	}
+	var items []pulledItem
 	pageToken := ""
 	for {
 		call := c.srv.Files.List().Q(query).Fields("nextPageToken, files(id, name, modifiedTime, appProperties)").Context(ctx)
@@ -229,14 +241,12 @@ func (c *GoogleDriveConnector) Pull(ctx context.Context) ([]*bundle.Concept, err
 
 			resp, err := c.srv.Files.Export(f.Id, "text/plain").Context(ctx).Download()
 			if err != nil {
-				log.Printf("[google_drive] Failed to download %s (%s): %v", f.Name, f.Id, err)
-				continue
+				return nil, fmt.Errorf("google_drive failed to download %s (%s): %w", f.Name, f.Id, err)
 			}
 			rawBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
 			resp.Body.Close()
 			if readErr != nil {
-				log.Printf("[google_drive] Failed to read %s (%s): %v", f.Name, f.Id, readErr)
-				continue
+				return nil, fmt.Errorf("google_drive failed to read %s (%s): %w", f.Name, f.Id, readErr)
 			}
 
 			concept, _, parseErr := ParseConceptEnvelope(conceptID, "", string(rawBytes))
@@ -244,17 +254,27 @@ func (c *GoogleDriveConnector) Pull(ctx context.Context) ([]*bundle.Concept, err
 				log.Printf("[google_drive] Quarantine %s (%s): malformed okf-frontmatter YAML: %v", conceptID, f.Id, parseErr)
 				continue
 			}
-			c.state.SetExternalID(conceptID, c.Name(), f.Id)
-			if f.ModifiedTime != "" {
-				c.state.SetRemoteRevision(conceptID, c.Name(), f.ModifiedTime)
-			}
-			pulled = append(pulled, concept)
+			items = append(items, pulledItem{
+				concept:   concept,
+				conceptID: conceptID,
+				fileID:    f.Id,
+				rev:       f.ModifiedTime,
+			})
 		}
 
 		if r.NextPageToken == "" {
 			break
 		}
 		pageToken = r.NextPageToken
+	}
+
+	pulled := make([]*bundle.Concept, 0, len(items))
+	for _, item := range items {
+		c.state.SetExternalID(item.conceptID, c.Name(), item.fileID)
+		if item.rev != "" {
+			c.state.SetRemoteRevision(item.conceptID, c.Name(), item.rev)
+		}
+		pulled = append(pulled, item.concept)
 	}
 
 	return pulled, nil
