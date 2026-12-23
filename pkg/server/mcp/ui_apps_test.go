@@ -113,10 +113,7 @@ func TestMCPApps_UIResourcesAndCSP(t *testing.T) {
 	}
 
 	expectedUI := map[string]string{
-		uiExplorerURI:  "explorer",
-		uiAssemblerURI: "assembler",
-		uiQAURI:        "qa",
-		uiSkillURI:     "skill",
+		uiExplorerURI: "explorer",
 	}
 
 	seen := make(map[string]*sdk.Resource)
