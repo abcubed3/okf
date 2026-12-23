@@ -55,6 +55,9 @@ type State struct {
 	// LastSync is the time the last full sync cycle completed.
 	LastSync time.Time `json:"last_sync"`
 
+	// ConnectorLastSync maps connector name → timestamp of the last successful pull.
+	ConnectorLastSync map[string]time.Time `json:"connector_last_sync,omitempty"`
+
 	// Concepts maps OKF concept ID → per-concept sync state.
 	Concepts map[string]*ConceptState `json:"concepts"`
 }
@@ -62,9 +65,10 @@ type State struct {
 // StateManager manages loading, mutation, and persistence of sync state.
 // All methods are safe for concurrent use.
 type StateManager struct {
-	path  string
-	state *State
-	mu    sync.RWMutex
+	path           string
+	state          *State
+	mu             sync.RWMutex
+	legacyMigrated bool
 }
 
 // NewStateManager creates a StateManager whose state file lives in
@@ -74,7 +78,8 @@ func NewStateManager(bundlePath string) *StateManager {
 	return &StateManager{
 		path: filepath.Join(stateDir, stateFileName),
 		state: &State{
-			Concepts: make(map[string]*ConceptState),
+			ConnectorLastSync: make(map[string]time.Time),
+			Concepts:          make(map[string]*ConceptState),
 		},
 	}
 }
@@ -96,9 +101,12 @@ func (sm *StateManager) Load() error {
 		return fmt.Errorf("failed to parse sync state: %w", err)
 	}
 
-	// Ensure the top-level map is always initialised (handles legacy state files).
+	// Ensure top-level maps are always initialised (handles legacy state files).
 	if sm.state.Concepts == nil {
 		sm.state.Concepts = make(map[string]*ConceptState)
+	}
+	if sm.state.ConnectorLastSync == nil {
+		sm.state.ConnectorLastSync = make(map[string]time.Time)
 	}
 
 	// Scrub legacy synthetic stub entries (<connector>-<conceptID>) and their ContentHashes.
@@ -112,6 +120,32 @@ func (sm *StateManager) Load() error {
 				delete(cs.ContentHashes, conn)
 			}
 		}
+	}
+
+	// Migrate legacy state files that only persisted a global LastSync timestamp:
+	// seed ConnectorLastSync only for connectors already referenced in Concepts.
+	if len(sm.state.ConnectorLastSync) == 0 && !sm.state.LastSync.IsZero() {
+		for _, cs := range sm.state.Concepts {
+			if cs == nil {
+				continue
+			}
+			for conn, val := range cs.ExternalIDs {
+				if val != "" {
+					sm.state.ConnectorLastSync[conn] = sm.state.LastSync
+				}
+			}
+			for conn, val := range cs.RemoteRevisions {
+				if val != "" {
+					sm.state.ConnectorLastSync[conn] = sm.state.LastSync
+				}
+			}
+			for conn, val := range cs.LastPulledHashes {
+				if val != "" {
+					sm.state.ConnectorLastSync[conn] = sm.state.LastSync
+				}
+			}
+		}
+		sm.legacyMigrated = true
 	}
 	return nil
 }
@@ -297,6 +331,54 @@ func (sm *StateManager) UpdateLastSync(t time.Time) {
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	sm.state.LastSync = t
+}
+
+// GetConnectorLastSync returns the timestamp of the last successful pull for connectorName.
+// When ConnectorLastSync has no entry for connectorName on an unmigrated legacy state,
+// it falls back to the legacy global LastSync only if Concepts already references connectorName
+// in ExternalIDs, RemoteRevisions, or LastPulledHashes; otherwise it returns a zero time.Time.
+func (sm *StateManager) GetConnectorLastSync(connectorName string) time.Time {
+	if connectorName == "" {
+		return time.Time{}
+	}
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if t, ok := sm.state.ConnectorLastSync[connectorName]; ok && !t.IsZero() {
+		return t
+	}
+	if !sm.legacyMigrated && len(sm.state.ConnectorLastSync) == 0 && !sm.state.LastSync.IsZero() && sm.hasConnectorHistoryLocked(connectorName) {
+		return sm.state.LastSync
+	}
+	return time.Time{}
+}
+
+// UpdateConnectorLastSync records the timestamp of the last successful pull for connectorName.
+func (sm *StateManager) UpdateConnectorLastSync(connectorName string, t time.Time) {
+	if connectorName == "" {
+		return
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	if sm.state.ConnectorLastSync == nil {
+		sm.state.ConnectorLastSync = make(map[string]time.Time)
+	}
+	sm.state.ConnectorLastSync[connectorName] = t
+}
+
+// hasConnectorHistoryLocked reports whether any concept records state for connectorName.
+// Caller must hold at least sm.mu.RLock.
+func (sm *StateManager) hasConnectorHistoryLocked(connectorName string) bool {
+	for _, cs := range sm.state.Concepts {
+		if cs == nil {
+			continue
+		}
+		if cs.ExternalIDs[connectorName] != "" ||
+			cs.RemoteRevisions[connectorName] != "" ||
+			cs.LastPulledHashes[connectorName] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ─── Hashing ──────────────────────────────────────────────────────────────────

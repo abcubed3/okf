@@ -22,6 +22,14 @@ type JiraConnector struct {
 	config *JiraConfig
 	client *rateLimitedClient
 	sdk    *jira.Client
+	now    func() time.Time
+}
+
+func (c *JiraConnector) nowUTC() time.Time {
+	if c.now != nil {
+		return c.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 func NewJiraConnector(state *StateManager) *JiraConnector {
@@ -158,13 +166,9 @@ func (c *JiraConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 		return nil, nil
 	}
 
-	var cutoff time.Time
-	if c.state != nil {
-		if lastSync := c.state.GetLastSync(); !lastSync.IsZero() {
-			cutoff = lastSync.UTC().Add(-incrementalSyncSkewBuffer)
-		}
-	}
-	jql, sortedByUpdatedDesc := buildJiraPullJQL(c.config.ProjectKey, c.config.JQL, cutoff)
+	now := c.nowUTC()
+	cutoff := incrementalCutoff(c.state, c.Name(), now)
+	jql, sortedByUpdatedDesc := buildJiraPullJQL(c.config.ProjectKey, c.config.JQL, cutoff, now)
 
 	var pulled []*bundle.Concept
 	nextPageToken := ""
@@ -245,22 +249,23 @@ func (c *JiraConnector) Pull(ctx context.Context) ([]*bundle.Concept, error) {
 	return pulled, nil
 }
 
-func buildJiraPullJQL(projectKey, customJQL string, cutoff time.Time) (string, bool) {
+func buildJiraPullJQL(projectKey, customJQL string, cutoff, now time.Time) (string, bool) {
+	mins, hasCutoff := relativeLookbackMinutes(cutoff, now)
 	trimmed := strings.TrimSpace(customJQL)
 	if trimmed == "" {
-		if cutoff.IsZero() {
+		if !hasCutoff {
 			return fmt.Sprintf(`project = "%s" ORDER BY updated DESC`, projectKey), true
 		}
-		return fmt.Sprintf(`project = "%s" AND updated >= "%s" ORDER BY updated DESC`, projectKey, cutoff.UTC().Format("2006-01-02 15:04")), true
+		return fmt.Sprintf(`project = "%s" AND updated >= "-%dm" ORDER BY updated DESC`, projectKey, mins), true
 	}
 
 	filterPart, orderByPart := splitJQLOrderBy(trimmed)
 	sortedByUpdatedDesc := isJQLOrderByUpdatedDesc(orderByPart)
-	if cutoff.IsZero() {
+	if !hasCutoff {
 		return trimmed, sortedByUpdatedDesc
 	}
 
-	cutoffClause := fmt.Sprintf(`updated >= "%s"`, cutoff.UTC().Format("2006-01-02 15:04"))
+	cutoffClause := fmt.Sprintf(`updated >= "-%dm"`, mins)
 	var out string
 	if filterPart == "" {
 		out = cutoffClause
