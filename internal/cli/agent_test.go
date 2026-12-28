@@ -12,6 +12,9 @@ import (
 func chdirTemp(t *testing.T) (projectDir, homeDir string) {
 	t.Helper()
 	base := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
 	projectDir = filepath.Join(base, "workspace")
 	homeDir = filepath.Join(base, "home")
 	if err := os.MkdirAll(projectDir, 0755); err != nil {
