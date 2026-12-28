@@ -68,9 +68,9 @@ func (h *ProtobufHarvester) Harvest(ctx context.Context) ([]*bundle.Concept, err
 	}
 
 	compiler := protocompile.Compiler{
-		Resolver: &protocompile.SourceResolver{
+		Resolver: protocompile.WithStandardImports(&protocompile.SourceResolver{
 			ImportPaths: []string{importPath},
-		},
+		}),
 		SourceInfoMode: protocompile.SourceInfoExtraComments,
 	}
 
@@ -110,11 +110,15 @@ func (h *ProtobufHarvester) extractConcepts(fd linker.File, timestamp string) []
 	return concepts
 }
 
-// collectAllMessages recursively traverses messages to extract nested message declarations.
+// collectAllMessages recursively traverses messages to extract nested message declarations,
+// skipping synthetic map entry messages.
 func collectAllMessages(msgs protoreflect.MessageDescriptors) []protoreflect.MessageDescriptor {
 	var results []protoreflect.MessageDescriptor
 	for i := 0; i < msgs.Len(); i++ {
 		m := msgs.Get(i)
+		if m.IsMapEntry() {
+			continue
+		}
 		results = append(results, m)
 		results = append(results, collectAllMessages(m.Messages())...)
 	}
