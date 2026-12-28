@@ -31,6 +31,7 @@ okf help
 ### Prerequisites
 
 - **Go**: Version `1.27` or higher.
+- **Jujutsu (`jj`)**: Recommended VCS for this repository (`brew install jj` on macOS). Plain Git remains supported via colocation.
 - **Task**: The [Taskfile](https://taskfile.dev) runner is used to manage development workflows.
   - On macOS: `brew install go-task`
   - On Linux: `sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d`
@@ -38,12 +39,14 @@ okf help
 ### Local Setup
 
 1. Fork the repository on GitHub.
-2. Clone your fork locally:
+2. Clone your fork locally with `jj` (creates a colocated `jj` + Git repo):
 
    ```bash
-   git clone https://github.com/YOUR_USERNAME/okf.git
+   jj git clone https://github.com/YOUR_USERNAME/okf.git
    cd okf
    ```
+
+   _If you already have a Git clone, run `jj git init --colocate` inside it to enable `jj`. Plain `git clone https://github.com/YOUR_USERNAME/okf.git` also works if you are not using `jj`._
 
 3. Initialize/verify Go dependencies:
 
@@ -124,15 +127,31 @@ task test
 
 ## 📬 Submitting a Pull Request
 
-1. **Create a Branch**: Create a new feature branch for your changes:
+With `jj` (recommended):
+
+1. **Fetch & Start a Change**: Sync with `origin` and create a new change on top of `main`:
 
    ```bash
-   git checkout -b feature/your-feature-name
+   jj git fetch
+   jj new main
    ```
 
-2. **Commit Changes**: Write clear, concise commit messages. If your change fixes an open issue, reference it (e.g., `fixes #123`).
-3. **Push & Open PR**: Push your branch to GitHub and open a Pull Request (PR) against the `main` branch of the root repository.
-4. **Code Review**: A maintainer will review your pull request. Please address any review comments or requested changes.
+2. **Describe Changes**: Write a clear, concise description (e.g., `fixes #123`):
+
+   ```bash
+   jj describe -m "Add your change description"
+   ```
+
+3. **Create a Bookmark & Push**: Point a bookmark at your change and push it to GitHub:
+
+   ```bash
+   jj bookmark create feature/your-feature-name -r @
+   jj git push --bookmark feature/your-feature-name
+   ```
+
+4. **Open a PR & Code Review**: Open a Pull Request (PR) against the `main` branch of the root repository. Address any review comments by updating your change and re-running `jj git push --bookmark feature/your-feature-name`.
+
+_Using plain Git? Create a branch with `git checkout -b feature/your-feature-name`, commit your changes, push to your remote, and open a PR against `main`._
 
 ---
 
@@ -150,7 +169,7 @@ task release:status
 
 ### 2. Creating and Pushing a Release Tag (via Task)
 
-The recommended way to trigger a release is using the `task` commands. These commands ensure your working tree is clean, enforce valid semantic versioning (`vMAJOR.MINOR.PATCH`), prevent accidental duplicate tags (protecting the immutable Go module proxy cache), and create annotated tags (`git tag -a`):
+The recommended way to trigger a release is using the `task` commands. These commands ensure your working tree is clean, enforce valid semantic versioning (`vMAJOR.MINOR.PATCH`), prevent accidental duplicate tags (protecting the immutable Go module proxy cache), and create annotated tags (`git tag -a`). They are `jj`-aware: when `.jj/` is present, `task release:status` inspects the nearest non-empty ancestor commit, and `task tag*` requires an empty working copy `@` (unless `FORCE=true`), tags `@-` with an annotated tag, and runs `jj git import` to keep `jj` in sync:
 
 #### Automated Version Bumping
 

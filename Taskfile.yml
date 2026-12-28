@@ -6,7 +6,12 @@ vars:
   BINARY_NAME: okf
   VERSION: '{{default "dev" .VERSION}}'
   COMMIT:
-    sh: git rev-parse --short HEAD 2>/dev/null || echo "none"
+    sh: |
+      if [ -d .jj ] && command -v jj >/dev/null 2>&1; then
+        jj --no-pager log --ignore-working-copy -r 'coalesce(heads(::@ & ~empty()), @)' --no-graph -T 'commit_id.short(7)' 2>/dev/null || echo "none"
+      else
+        git rev-parse --short HEAD 2>/dev/null || echo "none"
+      fi
   DATE:
     sh: date -u +%Y-%m-%dT%H:%M:%SZ
   LDFLAGS: -s -w -X main.Version={{.VERSION}} -X main.Commit={{.COMMIT}} -X main.Date={{.DATE}}
@@ -80,19 +85,24 @@ tasks:
     silent: true
     cmds:
       - |
-        LATEST=$(git describe --tags --abbrev=0 2>/dev/null || echo "none")
+        if [ -d .jj ] && command -v jj >/dev/null 2>&1; then
+          TARGET_REF=$(jj --no-pager log -r 'coalesce(heads(::@ & ~empty()), @)' --no-graph -T 'commit_id')
+        else
+          TARGET_REF="HEAD"
+        fi
+        LATEST=$(git describe --tags --abbrev=0 "$TARGET_REF" 2>/dev/null || echo "none")
         echo "Latest release tag: $LATEST"
         if [ "$LATEST" != "none" ]; then
-          COUNT=$(git rev-list "$LATEST..HEAD" --count)
+          COUNT=$(git rev-list "$LATEST..$TARGET_REF" --count)
           echo "Commits since $LATEST: $COUNT"
           if [ "$COUNT" -gt 0 ]; then
             echo ""
-            git log "$LATEST..HEAD" --oneline
+            git log "$LATEST..$TARGET_REF" --oneline
           fi
         fi
 
   tag:
-    desc: Create an annotated git tag for release (e.g. task tag -- v1.0.4, TAG=v1.0.4 task tag)
+    desc: Create an annotated release tag (jj & git compatible; e.g. task tag -- v1.0.4, TAG=v1.0.4 task tag)
     silent: true
     cmds:
       - |
@@ -128,12 +138,30 @@ tasks:
         # Normalize tag to have leading 'v'
         TAG="v$RAW"
 
-        # Check if working directory is clean unless FORCE=true
-        if [ "$FORCE" != "true" ] && [ "$FORCE" != "1" ]; then
-          if [ -n "$(git status --porcelain)" ]; then
-            echo "Error: Working directory has uncommitted changes. Commit or stash them first, or pass FORCE=true."
-            exit 1
+        if [ -d .jj ] && command -v jj >/dev/null 2>&1; then
+          IS_EMPTY=$(jj --no-pager log -r '@' --no-graph -T 'if(empty, "true", "false")')
+          if [ "$IS_EMPTY" != "true" ]; then
+            if [ "$FORCE" != "true" ] && [ "$FORCE" != "1" ]; then
+              echo "Error: Working copy (@) has uncommitted changes. Commit/describe them (e.g. 'jj commit -m ...' or 'jj describe && jj new') first, or pass FORCE=true."
+              exit 1
+            fi
+            TARGET_REV=$(jj --no-pager log -r '@' --no-graph -T 'commit_id')
+          else
+            TARGET_REV=$(jj --no-pager log -r '@-' --no-graph -T 'commit_id')
+            if [ -z "$TARGET_REV" ] || [ "$(printf '%s\n' "$TARGET_REV" | wc -l)" -ne 1 ]; then
+              echo "Error: Working copy (@) must have a single parent commit to tag cleanly."
+              exit 1
+            fi
           fi
+        else
+          # Check if working directory is clean unless FORCE=true
+          if [ "$FORCE" != "true" ] && [ "$FORCE" != "1" ]; then
+            if [ -n "$(git status --porcelain)" ]; then
+              echo "Error: Working directory has uncommitted changes. Commit or stash them first, or pass FORCE=true."
+              exit 1
+            fi
+          fi
+          TARGET_REV="HEAD"
         fi
 
         # Check if tag already exists
@@ -148,19 +176,25 @@ tasks:
         fi
 
         if [ "$DRY_RUN" = "true" ] || [ "$DRY_RUN" = "1" ]; then
-          echo "[DRY RUN] Would create annotated tag: $TAG ($MESSAGE)"
+          echo "[DRY RUN] Would create annotated tag: $TAG on $TARGET_REV ($MESSAGE)"
           if [ "$PUSH" = "true" ] || [ "$PUSH" = "1" ]; then
             echo "[DRY RUN] Would push tag '$TAG' to origin"
           fi
           exit 0
         fi
 
-        echo "Creating annotated tag: $TAG ($MESSAGE)"
-        git tag -a "$TAG" -m "$MESSAGE"
+        echo "Creating annotated tag: $TAG on $TARGET_REV ($MESSAGE)"
+        git tag -a "$TAG" -m "$MESSAGE" "$TARGET_REV"
+        if [ -d .jj ] && command -v jj >/dev/null 2>&1; then
+          jj --no-pager git import >/dev/null 2>&1 || true
+        fi
 
         if [ "$PUSH" = "true" ] || [ "$PUSH" = "1" ]; then
           echo "Pushing tag '$TAG' to origin..."
           git push origin "$TAG"
+          if [ -d .jj ] && command -v jj >/dev/null 2>&1; then
+            jj --no-pager git import >/dev/null 2>&1 || true
+          fi
         else
           echo ""
           echo "Tag '$TAG' created locally."
@@ -236,3 +270,6 @@ tasks:
         fi
         echo "Pushing tag '$TAG' to origin..."
         git push origin "$TAG"
+        if [ -d .jj ] && command -v jj >/dev/null 2>&1; then
+          jj --no-pager git import >/dev/null 2>&1 || true
+        fi

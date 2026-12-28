@@ -63,7 +63,7 @@ type DocConfig struct {
 }
 
 // Discover searches upward from startDir for an okf.yaml file, stopping at the
-// repository root (the first directory containing a .git entry) or filesystem root.
+// repository root (the first directory containing a .git or .jj entry) or filesystem root.
 // It returns an empty string and nil error when no okf.yaml is found.
 func Discover(startDir string) (string, error) {
 	if strings.TrimSpace(startDir) == "" {
@@ -88,6 +88,9 @@ func Discover(startDir string) (string, error) {
 
 		// Stop searching once we have checked the repository root.
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return "", nil
+		}
+		if _, err := os.Stat(filepath.Join(dir, ".jj")); err == nil {
 			return "", nil
 		}
 

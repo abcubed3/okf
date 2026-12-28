@@ -47,6 +47,46 @@ func TestDiscover_FindsUpToRepoRootAndStopsAtGit(t *testing.T) {
 	}
 }
 
+func TestDiscover_FindsUpToRepoRootAndStopsAtJJ(t *testing.T) {
+	outer := t.TempDir()
+	// Place an okf.yaml above the jj repo root — Discover must NOT cross .jj boundary.
+	if err := os.WriteFile(filepath.Join(outer, "okf.yaml"), []byte("bundle: outer\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	repo := filepath.Join(outer, "repo")
+	nested := filepath.Join(repo, "a", "b")
+	if err := os.MkdirAll(filepath.Join(repo, ".jj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// No okf.yaml inside repo -> must stop at .jj and return ""
+	found, err := Discover(nested)
+	if err != nil {
+		t.Fatalf("Discover returned error: %v", err)
+	}
+	if found != "" {
+		t.Fatalf("expected Discover to stop at .jj boundary, but found %q", found)
+	}
+
+	// Place okf.yaml at repo root -> Discover from nested dir must find it
+	repoCfg := filepath.Join(repo, "okf.yaml")
+	if err := os.WriteFile(repoCfg, []byte("bundle: ./knowledge\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	found, err = Discover(nested)
+	if err != nil {
+		t.Fatalf("Discover returned error: %v", err)
+	}
+	if found != repoCfg {
+		t.Fatalf("Discover(%q) = %q, want %q", nested, found, repoCfg)
+	}
+}
+
 func TestLoadFile_FullSchemaAndParseOptions(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "okf.yaml")

@@ -13,7 +13,7 @@ func TestParserHardening(t *testing.T) {
 	dir := t.TempDir()
 
 	// Dot-dir and node_modules must be skipped
-	for _, skipDir := range []string{".git", ".okf", ".okf_cache", "node_modules"} {
+	for _, skipDir := range []string{".git", ".jj", ".okf", ".okf_cache", "node_modules"} {
 		p := filepath.Join(dir, skipDir, "ignored.md")
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
 			t.Fatal(err)
@@ -47,6 +47,9 @@ func TestParserHardening(t *testing.T) {
 
 	if _, ok := b.Concepts[".git/ignored"]; ok {
 		t.Errorf("expected .git to be skipped")
+	}
+	if _, ok := b.Concepts[".jj/ignored"]; ok {
+		t.Errorf("expected .jj to be skipped")
 	}
 	if _, ok := b.Concepts["node_modules/ignored"]; ok {
 		t.Errorf("expected node_modules to be skipped")
