@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/abcubed3/okf/pkg/validator"
 	"github.com/tliron/glsp"
 	protocol "github.com/tliron/glsp/protocol_3_16"
 )
@@ -532,6 +534,88 @@ func TestServer_TimerCleanupOnCloseAndShutdown(t *testing.T) {
 	}
 	if events[0].uri != uriClose || len(events[0].diagnostics) != 0 {
 		t.Fatalf("unexpected diagnostic event: %+v", events[0])
+	}
+}
+
+func TestServer_DiagnosticsLineNumbersAndCodes(t *testing.T) {
+	root := createTestBundle(t, 1)
+	s := NewServer()
+	defer func() { _ = s.shutdown(nil) }()
+
+	rootURI := fileURI(root)
+	if _, err := s.initialize(nil, &protocol.InitializeParams{RootURI: &rootURI}); err != nil {
+		t.Fatalf("initialize failed: %v", err)
+	}
+	if err := s.initialized(nil, &protocol.InitializedParams{}); err != nil {
+		t.Fatalf("initialized failed: %v", err)
+	}
+
+	notifier := newTestNotifier()
+	ctx := notifier.context()
+
+	uri := fileURI(filepath.Join(root, "concepts", "mrr.md"))
+	content := strings.Join([]string{
+		"---",
+		"type: Metric",
+		"title: MRR",
+		"---",
+		"",
+		"# MRR",
+		"See [Missing](missing.md).",
+	}, "\n") + "\n"
+
+	if err := s.textDocumentDidOpen(ctx, &protocol.DidOpenTextDocumentParams{
+		TextDocument: protocol.TextDocumentItem{
+			URI:  uri,
+			Text: content,
+		},
+	}); err != nil {
+		t.Fatalf("didOpen failed: %v", err)
+	}
+
+	ev := notifier.waitForEvent(t, time.Second)
+	if len(ev.diagnostics) != 2 {
+		t.Fatalf("expected 2 diagnostics, got %d: %+v", len(ev.diagnostics), ev.diagnostics)
+	}
+
+	byCode := make(map[string]protocol.Diagnostic, len(ev.diagnostics))
+	for _, d := range ev.diagnostics {
+		if d.Code == nil {
+			t.Fatalf("expected non-nil Diagnostic.Code, got %+v", d)
+		}
+		codeStr, ok := d.Code.Value.(string)
+		if !ok {
+			t.Fatalf("expected string Diagnostic.Code, got %T (%+v)", d.Code.Value, d.Code)
+		}
+		byCode[codeStr] = d
+	}
+
+	if d, ok := byCode[validator.RuleMissingDescription]; !ok {
+		t.Errorf("missing diagnostic with code %q, got %+v", validator.RuleMissingDescription, byCode)
+	} else if d.Range.Start.Line != 0 || d.Range.End.Line != 0 {
+		t.Errorf("expected 0-based line 0 for %q, got start=%d end=%d", validator.RuleMissingDescription, d.Range.Start.Line, d.Range.End.Line)
+	}
+
+	if d, ok := byCode[validator.RuleBrokenLink]; !ok {
+		t.Errorf("missing diagnostic with code %q, got %+v", validator.RuleBrokenLink, byCode)
+	} else if d.Range.Start.Line != 6 || d.Range.End.Line != 6 {
+		t.Errorf("expected 0-based line 6 for %q, got start=%d end=%d", validator.RuleBrokenLink, d.Range.Start.Line, d.Range.End.Line)
+	}
+
+	// Edge cases: clamp Line <= 0 to 0 and leave Code nil when RuleID is empty.
+	for _, line := range []int{0, -5} {
+		d := issueToDiagnostic(validator.Issue{
+			Line:     line,
+			RuleID:   "",
+			Severity: validator.SeverityError,
+			Message:  "edge case",
+		})
+		if d.Range.Start.Line != 0 || d.Range.End.Line != 0 {
+			t.Errorf("issueToDiagnostic(Line=%d) got range lines %d..%d, want 0..0", line, d.Range.Start.Line, d.Range.End.Line)
+		}
+		if d.Code != nil {
+			t.Errorf("issueToDiagnostic(RuleID=\"\") got non-nil Code: %+v", d.Code)
+		}
 	}
 }
 

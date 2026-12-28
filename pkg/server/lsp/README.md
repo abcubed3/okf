@@ -17,7 +17,7 @@ Package `lsp` (`github.com/abcubed3/okf/pkg/server/lsp`) implements the Language
 - `[server.go:textDocumentDidChange]` — Requires full-document change events (`protocol.TextDocumentContentChangeEventWhole`); returns `nil` without re-validating if `ContentChanges` is empty or incremental.
 - `[server.go:textDocumentDidSave]` — Validates `*params.Text` when provided or falls back to reading `uriToPath(params.TextDocument.URI)` from disk via `os.ReadFile` when `params.Text == nil`.
 - `[server.go:parseAndValidate]` — No-ops when `workspaceRoot` is empty or `filepath.Rel` fails; computes `conceptID` by normalizing the workspace-relative path to forward slashes and stripping the `.md` suffix.
-- `[server.go:parseAndValidate]` — Emits diagnostics with source `"okf"` anchored at line `0` (`Character: 0..100`), mapping `validator.SeverityWarning` to `DiagnosticSeverityWarning` and all other severities to `DiagnosticSeverityError`, always publishing a non-nil `[]protocol.Diagnostic` slice.
+- `[server.go:parseAndValidate]` — Emits diagnostics with source `"okf"` anchored at 0-based line `max(issue.Line-1, 0)` (`Character: 0..100`), populating `Diagnostic.Code` with `issue.RuleID` when non-empty, mapping `validator.SeverityWarning` to `DiagnosticSeverityWarning` and all other severities to `DiagnosticSeverityError`, and always publishing a non-nil `[]protocol.Diagnostic` slice.
 
 ## Side Effects
 
