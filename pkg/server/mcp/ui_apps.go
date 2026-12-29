@@ -16,11 +16,8 @@ const (
 	uiExtensionID = "io.modelcontextprotocol/ui"
 	uiMIMEType    = "text/html;profile=mcp-app"
 
-	uiExplorerURI  = "ui://okf/explorer"
-	uiAssemblerURI = "ui://okf/assembler"
-	uiQAURI        = "ui://okf/qa"
-	uiSkillURI     = "ui://okf/skill"
-	graphJSONURI   = "okf://graph.json"
+	uiExplorerURI = "ui://okf/explorer"
+	graphJSONURI  = "okf://graph.json"
 )
 
 func uiResourceMeta() sdk.Meta {
@@ -135,24 +132,6 @@ var uiViews = []uiViewSpec{
 		view:        "explorer",
 		name:        "OKF Knowledge Explorer UI",
 		description: "Interactive knowledge graph explorer and concept inspector",
-	},
-	{
-		uri:         uiAssemblerURI,
-		view:        "assembler",
-		name:        "OKF Context Assembly Playground UI",
-		description: "Interactive BFS context assembly and token budget simulator",
-	},
-	{
-		uri:         uiQAURI,
-		view:        "qa",
-		name:        "OKF Grounded Q&A UI",
-		description: "Grounded Q&A and read-only attested computation inspector",
-	},
-	{
-		uri:         uiSkillURI,
-		view:        "skill",
-		name:        "OKF Agent Skill Workbench UI",
-		description: "Interactive SKILL.md filter and export workbench",
 	},
 }
 

@@ -90,6 +90,17 @@ test('app helpers: stripHrefForConcept handles okf://, query, encoding, and hash
   assert.equal(app.stripHrefForConcept('tables/my%20table.md?foo=bar#sec'), 'tables/my table');
 });
 
+test('app helpers: highlight only declared query parameters and escape query text', () => {
+  const highlighted = app.highlightQueryParameters(
+    'SELECT @as_of_date, @undeclared FROM users WHERE note = "<unsafe>";',
+    [{ name: 'as_of_date' }]
+  );
+  assert.equal(
+    highlighted,
+    'SELECT <span class="query-param">@as_of_date</span>, @undeclared FROM users WHERE note = &quot;&lt;unsafe&gt;&quot;;'
+  );
+});
+
 test('app helpers: normalizeConcept only extracts # Computation for attestation types', () => {
   const playbook = app.normalizeConcept({
     id: 'playbooks/deploy',
@@ -496,4 +507,13 @@ test('index.html: static DOM/ARIA assertions for labels, segmented groups, live 
   const themeMatch = html.match(/<button[^>]*\bid="theme-btn"[^>]*>/);
   assert.ok(themeMatch, 'Missing #theme-btn');
   assert.match(themeMatch[0], /\baria-pressed="(true|false)"/, '#theme-btn must have aria-pressed');
+});
+
+test('app.css: attestation parameters use theme-aware highlight tokens', () => {
+  const css = fs.readFileSync(path.join(__dirname, 'app.css'), 'utf8');
+  assert.match(css, /\.param-row label\s*\{[^}]*color:\s*var\(--accent\)/);
+  assert.match(css, /\.param-row input\s*\{[^}]*border:\s*1px solid var\(--accent\)/);
+  assert.match(css, /\.param-row input\s*\{[^}]*background:\s*var\(--accent-bg\)/);
+  assert.match(css, /\.attestation-card \.query-param\s*\{[^}]*color:\s*var\(--accent\)/);
+  assert.match(css, /\.attestation-card \.query-param\s*\{[^}]*background:\s*var\(--accent-bg\)/);
 });

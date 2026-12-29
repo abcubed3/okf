@@ -609,6 +609,13 @@ button.nav-item,
   word-break: break-word;
 }
 
+.attestation-card .query-param {
+  color: var(--accent);
+  background: var(--accent-bg);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
 .param-builder {
   margin-top: 8px;
   padding-top: 8px;
@@ -626,11 +633,16 @@ button.nav-item,
   font-size: 11px;
 }
 
+.param-row label {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .param-row input {
   padding: 3px 6px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--accent);
   border-radius: var(--radius);
-  background: var(--surface);
+  background: var(--accent-bg);
   color: var(--text);
   font-size: 11px;
 }

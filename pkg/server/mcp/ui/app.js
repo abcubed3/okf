@@ -15,6 +15,30 @@
       .replace(/'/g, '&#39;');
   }
 
+  function highlightQueryParameters(query, parameters) {
+    var declared = Object.create(null);
+    if (Array.isArray(parameters)) {
+      parameters.forEach(function (parameter) {
+        if (parameter && typeof parameter.name === 'string') declared[parameter.name] = true;
+      });
+    }
+
+    var text = String(query || '');
+    var html = '';
+    var lastIndex = 0;
+    var parameterPattern = /@[A-Za-z_][A-Za-z0-9_]*/g;
+    var match;
+    while ((match = parameterPattern.exec(text)) !== null) {
+      html += esc(text.slice(lastIndex, match.index));
+      var name = match[0].slice(1);
+      html += hasOwn(declared, name)
+        ? '<span class="query-param">' + esc(match[0]) + '</span>'
+        : esc(match[0]);
+      lastIndex = parameterPattern.lastIndex;
+    }
+    return html + esc(text.slice(lastIndex));
+  }
+
   function safeDecodeURIComponent(s) {
     try {
       return decodeURIComponent(s);
@@ -168,6 +192,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       esc: esc,
+      highlightQueryParameters: highlightQueryParameters,
       stripHrefForConcept: stripHrefForConcept,
       resolveConceptId: resolveConceptId,
       deriveTrustTier: deriveTrustTier,
@@ -580,7 +605,8 @@
       html += '</div>';
     }
     if (c.sanctionedQuery) {
-      html += '<pre><code id="' + esc(uidPrefix) + '-query">' + esc(c.sanctionedQuery) + '</code></pre>';
+      html += '<pre><code id="' + esc(uidPrefix) + '-query">' +
+        highlightQueryParameters(c.sanctionedQuery, c.parameters) + '</code></pre>';
     } else if (c.computationPath) {
       html += '<div class="muted-note">Computation file reference: <code>' + esc(c.computationPath) + '</code></div>';
     }
